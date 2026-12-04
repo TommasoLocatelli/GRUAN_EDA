@@ -110,6 +110,14 @@ if True: #look at unc budget
 
     dataset = hko | lau | lin
 
+    print(dataset)
+    for pid, gdp in dataset.items():
+        data=gdp.data
+        print(data[[ 'alt', 'alt_uc', 'alt_gph_uc_ucor', 'alt_gph_uc_tcor']])
+        print(data[[ 'temp', 'temp_uc', 'temp_uc_ucor', 'temp_uc_scor', 'temp_uc_tcor']])
+
+        raise
+
     data = pd.concat(
     [gdp.data for gdp in dataset.values()],
     ignore_index=True
@@ -132,7 +140,7 @@ if True: #look at unc budget
 
     for var in variables:
 
-        total_var = data[var + "_uc"]**2
+        total_var = (data[var + "_uc"]*0.5)**2
 
         print(f"\n{var}")
 
@@ -146,7 +154,7 @@ if True: #look at unc budget
 
             if col in data.columns:
 
-                comp_var = data[col]**2
+                comp_var = (data[col]*0.5)**2
 
                 pct = (
                     100

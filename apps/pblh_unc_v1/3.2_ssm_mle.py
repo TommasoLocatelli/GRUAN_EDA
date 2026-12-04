@@ -1,5 +1,5 @@
 import gruanpy as gp
-from gruanpy.ssm.statsmodels.univariate import UnivariateLLL, UnivariateLLT, DeterministicLevelLLT
+from gruanpy.ssm.univariate import UnivariateLLL, UnivariateLLT, DeterministicLevelLLT
 import numpy as np
 import pickle
 from tqdm import tqdm

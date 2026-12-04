@@ -1,5 +1,5 @@
 import gruanpy as gp
-from gruanpy.ssm.statsmodels.univariate import UnivariateLLL, UnivariateLLT, DeterministicLevelLLT, UnivariateLLT_AR1
+from gruanpy.ssm.univariate import UnivariateLLL, UnivariateLLT, DeterministicLevelLLT, UnivariateLLT_AR1
 from ssm_fit_utils import report_smoothing_goodness
 from tqdm import tqdm
 

@@ -1,4 +1,4 @@
-from gruanpy.ssm.statsmodels.univariate import UnivariateLLL, UnivariateLLT
+from gruanpy.ssm.univariate import UnivariateLLL, UnivariateLLT
 import numpy as np
 import matplotlib.pyplot as plt
 from matplotlib.backends.backend_pdf import PdfPages

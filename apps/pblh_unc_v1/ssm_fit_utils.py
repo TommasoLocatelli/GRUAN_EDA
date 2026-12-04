@@ -12,7 +12,7 @@ import pprint
 from statsmodels.stats.diagnostic import acorr_ljungbox
 from statsmodels.stats.stattools import durbin_watson
 from statsmodels.graphics.tsaplots import plot_acf, plot_pacf
-from gruanpy.ssm.statsmodels.univariate import UnivariateLLL, UnivariateLLT, DeterministicLevelLLT
+from gruanpy.ssm.univariate import UnivariateLLL, UnivariateLLT, DeterministicLevelLLT
 
 TEXT_SIZE=16
 plt.rcParams.update({
