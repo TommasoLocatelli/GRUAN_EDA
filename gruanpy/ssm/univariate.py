@@ -72,11 +72,6 @@ class UnivariateLLT(sm.tsa.statespace.MLEModel):
         self.ssm[self._state_cov_idx] = state_params
 
 
-"""
-Univariate Local Linear Level Model (LLL)
-y_t = level_t + eps_t
-level_t = level_{t-1} + eta_t
-"""
 class UnivariateLLL(sm.tsa.statespace.MLEModel):
     def __init__(self, endog, measurement_sigma2=None):
         k_states = k_posdef = 1  # only one state: the level
