@@ -9,13 +9,13 @@ class FixedMeasurementMixin:
     measurement_sigma2: array of VARIANCES, length nobs.
     """
 
-    def __init__(self, endog, measurement_sigma2):
+    def __init__(self, endog, measurement_sigma2, **kwargs):
         s = np.asarray(measurement_sigma2, dtype=float).ravel()
         if s.shape[0] != len(endog):
             raise ValueError("measurement_sigma2 must have the same length as endog")
         if np.any(s < 0):
             raise ValueError("measurement_sigma2 must be non-negative")
-        super().__init__(endog)
+        super().__init__(endog, **kwargs)     # was super().__init__(endog)
         self.measurement_sigma2 = s
         self.ssm["obs_cov"] = s.reshape(1, 1, -1)
 
