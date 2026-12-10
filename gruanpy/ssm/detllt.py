@@ -1,7 +1,7 @@
 import numpy as np
 import statsmodels.api as sm
 
-from local_model import _LocalModel
+from gruanpy.ssm.local_model import _LocalModel
 
 class DeterministicLevelLLT(_LocalModel):
     """

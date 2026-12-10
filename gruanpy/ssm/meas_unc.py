@@ -1,7 +1,7 @@
 import numpy as np
-from lll import UnivariateLLL
-from llt import UnivariateLLT
-from detllt import DeterministicLevelLLT
+from gruanpy.ssm.lll import UnivariateLLL
+from gruanpy.ssm.llt import UnivariateLLT
+from gruanpy.ssm.detllt import DeterministicLevelLLT
 
 class FixedMeasurementMixin:
     """

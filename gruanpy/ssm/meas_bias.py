@@ -2,10 +2,10 @@ import numpy as np
 import statsmodels.api as sm
 from statsmodels.tsa.statespace.initialization import Initialization
 
-from lll import UnivariateLLL
-from llt import UnivariateLLT
-from detllt import DeterministicLevelLLT
-from meas_unc import with_fixed_measurement
+from gruanpy.ssm.lll import UnivariateLLL
+from gruanpy.ssm.llt import UnivariateLLT
+from gruanpy.ssm.detllt import DeterministicLevelLLT
+from gruanpy.ssm.meas_unc import with_fixed_measurement
 
 class BiasMixin:
     """
@@ -72,7 +72,7 @@ FixedMeasBiasLLT = with_fixed_measurement(BiasLLT)
 FixedMeasBiasDetLLT = with_fixed_measurement(BiasDetLLT)
 
 if __name__ == "__main__":
-    from meas_unc import FixedMeasLLL, FixedMeasLLT
+    from gruanpy.ssm.meas_unc import FixedMeasLLL, FixedMeasLLT
 
     rng = np.random.default_rng(0)
 

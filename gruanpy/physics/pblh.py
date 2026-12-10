@@ -17,9 +17,15 @@ from gruanpy.physics.formulas import (tetens_equation,
     virtual_potential_temperature,
     bulk_richardson_number)
 
-COLUMNS_OF_INTEREST=['time', 'alt', 'alt_uc', 'temp', 'temp_uc', 'theta_v', 'theta_v_uc',
-                    'rh', 'rh_uc', 'press', 'press_uc', 'wvmr_mass', 'wvmr_mass_uc',
-                    'wmeri', 'wmeri_uc', 'wzon', 'wzon_uc']
+COLUMNS_OF_INTEREST=['time', 
+                    'alt', 'alt_uc', 'alt_gph_uc_ucor', 'alt_gph_uc_tcor',
+                    'temp', 'temp_uc', 'temp_uc_ucor', 'temp_uc_scor', 'temp_uc_tcor',
+                    'theta_v', 'theta_v_uc_ucor', 'theta_v_uc_cor',
+                    'rh', 'rh_uc', 'rh_uc_ucor', 'rh_uc_tcor',
+                    'press', 'press_uc', 'press_gnss_uc_ucor', 'press_gnss_uc_tcor',
+                    'wvmr_mass', 'wvmr_mass_uc', 'wvmr_mass_uc_ucor', 'wvmr_mass_uc_scor', 'wvmr_mass_uc_tcor',
+                    'wmeri', 'wmeri_uc', 'wmeri_uc_ucor',
+                    'wzon', 'wzon_uc', 'wzon_uc_ucor']
 
 def apply_upper_bound(data, upper_bound=3500, apply=True):
     ground_level = data['alt'].min()

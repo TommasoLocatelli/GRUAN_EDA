@@ -10,6 +10,9 @@ import tqdm
 import os
 from datetime import datetime
 
+to_drop = {'theta_v_uc_ucor', 'theta_v_uc_cor'}
+clms = [c for c in gp.COLUMNS_OF_INTEREST if c not in to_drop]
+
 # --- Logging setup ---
 LOG_DIR = "apps\pblh_unc_v1\logs"
 os.makedirs(LOG_DIR, exist_ok=True)
@@ -27,7 +30,7 @@ start_time = time.time()
 folders = [
     #r'data\products_RS41-GDP-1_HKO-RS-01_2024'#,
     r'data\products_RS41-GDP-1_LAU-RS-02_2024',
-    r'data\products_RS41-GDP-1_LIN-RS-01_2024'
+    #r'data\products_RS41-GDP-1_LIN-RS-01_2024'
 ]
 
 for folder in folders:
@@ -58,7 +61,7 @@ for folder in folders:
 
     for nc in tqdm.tqdm(nc_files[:]):
         try:
-            g = gp.read_gdp(nc, upper_bound=4000, columns=gp.COLUMNS_OF_INTEREST)
+            g = gp.read_gdp(nc, upper_bound=4000, columns=clms)
             pid = g.global_attrs[g.global_attrs['Attribute'] == 'g.Product.Id']['Value'].values[0]
             tod = gp.get_time_of_day(g)
 
@@ -77,7 +80,7 @@ for folder in folders:
 
     log(f"Total unique profiles loaded: {len(dataset)}")
 
-    output_path = f"apps\\pblh_unc_v1\\pkls\\gdp_2024_{folder[24:]}.pkl"
+    output_path = f"apps\\pblh_unc_v1\\pkls\\gdp_2024_{folder[25:-5]}.pkl"
     with open(output_path, "wb") as f:
         pickle.dump(dataset, f, protocol=pickle.HIGHEST_PROTOCOL)
 
