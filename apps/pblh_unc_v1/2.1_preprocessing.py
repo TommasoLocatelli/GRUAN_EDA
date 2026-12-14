@@ -1,193 +1,245 @@
 """
-This script applies preprocessing criteria on original dataset.
+Preprocess GRUAN-style profile datasets (GDPs) after QC flagging:
+- Load raw site pickles and exclude PIDs listed in `1.3_flagged_pids.txt`
+- For each variable (excluding `time`):
+    - keep `<var>` and uncorrelated uncertainty (`<var>_uc_ucor`)
+    - combine correlated uncertainty terms (`_scor`, `_tcor`) into `<var>_uc_cor`
+    - recompute total uncertainty `<var>_uc`
+- Recompute `theta_v` and propagate input uncertainties into:
+    `theta_v_uc_ucor`, `theta_v_uc_cor`, and `theta_v_uc`
+- Save one preprocessed pickle per site
 """
 
+from pathlib import Path
 import pickle
-import pytz
-from collections import Counter
 import gruanpy as gp
+from gruanpy.physics.formulas import (
+    virtual_potential_temperature,
+    virtual_potential_temperature_uncertainty,
+)
 import numpy as np
-import matplotlib.pyplot as plt
-from missing_data_utils import *
+import pandas as pd
 
-# ---------------------------------------------------------
-# Load PKLs
-# ---------------------------------------------------------
-
-hko_path = r"apps\pblh_unc_v1\pkls\gdp_2024__HKO-RS-01_2024.pkl"
-lau_path = r"apps\pblh_unc_v1\pkls\gdp_2024__LAU-RS-02_2024.pkl"
-lin_path = r"apps\pblh_unc_v1\pkls\gdp_2024__LIN-RS-01_2024.pkl"
-
-hko = gp.read_pkl(hko_path)
-lau = gp.read_pkl(lau_path)
-lin = gp.read_pkl(lin_path)
-
-# Original counts
-orig_hko = len(hko)
-orig_lau = len(lau)
-orig_lin = len(lin)
-
-# ---------------------------------------------------------
-# Missing data filtering
-# ---------------------------------------------------------
-
-hko_md = [gdp.qc_results['missing_data'] for pid, gdp in hko.items()]
-lau_md = [gdp.qc_results['missing_data'] for pid, gdp in lau.items()]
-lin_md = [gdp.qc_results['missing_data'] for pid, gdp in lin.items()]
-
-hko_counts = missing_count_per_profile(hko_md)
-lau_counts = missing_count_per_profile(lau_md)
-lin_counts = missing_count_per_profile(lin_md)
-
-TH = 15
-print(f'Missing values threshold {TH}')
-
-# Count deletions due to missing data
-del_md_hko = sum(count > TH for count in hko_counts)
-del_md_lau = sum(count > TH for count in lau_counts)
-del_md_lin = sum(count > TH for count in lin_counts)
-
-# Filter HKO
-hko = {
-    pid: gdp
-    for (pid, gdp), count in zip(hko.items(), hko_counts)
-    if count <= TH
+PATHS = {
+    "HKO": Path(r"apps\pblh_unc_v1\pkls\gdp_2024_HKO-RS-01.pkl"),
+    "LAU": Path(r"apps\pblh_unc_v1\pkls\gdp_2024_LAU-RS-02.pkl"),
+    "LIN": Path(r"apps\pblh_unc_v1\pkls\gdp_2024_LIN-RS-01.pkl"),
 }
 
-# Filter LAU
-lau = {
-    pid: gdp
-    for (pid, gdp), count in zip(lau.items(), lau_counts)
-    if count <= TH
+FLAGGED_PIDS_PATH = Path(r"apps\pblh_unc_v1\1.3_flagged_pids.txt")
+OUTPUT_DIR = Path(r"apps\pblh_unc_v1\pkls")
+
+# Base variables (excluding `time`) and their uncertainty columns
+VARIABLE_SPECS = {
+    "alt": {
+        "ucor": "alt_gph_uc_ucor",
+        "cor": ["alt_gph_uc_tcor"],
+        "uc": "alt_uc",
+    },
+    "temp": {
+        "ucor": "temp_uc_ucor",
+        "cor": ["temp_uc_scor", "temp_uc_tcor"],
+        "uc": "temp_uc",
+    },
+    "rh": {
+        "ucor": "rh_uc_ucor",
+        "cor": ["rh_uc_tcor"],
+        "uc": "rh_uc",
+    },
+    "press": {
+        "ucor": "press_gnss_uc_ucor",
+        "cor": ["press_gnss_uc_tcor"],
+        "uc": "press_uc",
+    },
+    "wvmr_mass": {
+        "ucor": "wvmr_mass_uc_ucor",
+        "cor": ["wvmr_mass_uc_scor", "wvmr_mass_uc_tcor"],
+        "uc": "wvmr_mass_uc",
+    },
+    "wmeri": {
+        "ucor": "wmeri_uc_ucor",
+        "cor": [],
+        "uc": "wmeri_uc",
+    },
+    "wzon": {
+        "ucor": "wzon_uc_ucor",
+        "cor": [],
+        "uc": "wzon_uc",
+    },
 }
 
-# Filter LIN
-lin = {
-    pid: gdp
-    for (pid, gdp), count in zip(lin.items(), lin_counts)
-    if count <= TH
-}
 
-# ---------------------------------------------------------
-# Remove profiles with alt_uc outliers (bad PIDs)
-# ---------------------------------------------------------
-
-bad_pids = {
-    899535, 902160, 879420, 879500, 895881, 895978, 896317, 896285, 896461, 896506,
-    900862, 900922, 900986, 900990, 922207, 922295, 922297, 922325, 922357, 922422,
-    922426, 922432, 882327, 898859, 899605, 901376, 901614, 901631, 901695, 901851,
-    902754, 902826, 903679, 904337, 904487, 904506, 904714, 904899, 904920, 905360,
-    905503, 905637, 905718, 905843, 906011, 906364, 906607, 906981, 907115
-}
-bad_pids = {str(pid) for pid in bad_pids}
-
-print("Removing profiles with alt_uc outliers...")
-
-before_hko = len(hko)
-hko = {pid: gdp for pid, gdp in hko.items() if pid not in bad_pids}
-del_alt_hko = before_hko - len(hko)
-
-before_lau = len(lau)
-lau = {pid: gdp for pid, gdp in lau.items() if pid not in bad_pids}
-del_alt_lau = before_lau - len(lau)
-
-before_lin = len(lin)
-lin = {pid: gdp for pid, gdp in lin.items() if pid not in bad_pids}
-del_alt_lin = before_lin - len(lin)
-
-print("Removed profiles due to alt_uc outliers:")
-print(f"HKO: {del_alt_hko}")
-print(f"LAU: {del_alt_lau}")
-print(f"LIN: {del_alt_lin}")
+def load_flagged_pids(path: Path = FLAGGED_PIDS_PATH) -> set[str]:
+    """Read flagged profile IDs from a text file (one PID per line)."""
+    if not path.exists():
+        raise FileNotFoundError(f"Flagged PIDs file not found: {path}")
+    return {
+        line.strip()
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    }
 
 
-# ---------------------------------------------------------
-# Compute Virtual Potential Temperature
-# ---------------------------------------------------------
-from gruanpy.physics.formulas import virtual_potential_temperature, virtual_potential_temperature_uncertainty
-import tqdm
+def load_filtered_sites(
+    paths: dict[str, Path] = PATHS,
+    excluded_pids: set[str] | None = None,
+) -> dict[str, dict]:
+    """Load site GDP dictionaries and exclude any PID present in `excluded_pids`."""
+    excluded = excluded_pids if excluded_pids is not None else set()
+    filtered: dict[str, dict] = {}
+    for site, path in paths.items():
+        raw_ds = gp.read_pkl(path)
+        filtered[site] = {
+            pid: gdp for pid, gdp in raw_ds.items() if str(pid) not in excluded
+        }
+    return filtered
 
-def compute_theta(dataset):
-    for pid, gdp in tqdm.tqdm(dataset.items()):
-        data = gdp.data
 
-        r_ppm     = data['wvmr_mass'].values
-        r_ppm_unc = data['wvmr_mass_uc'].values
+def rss(components: list[np.ndarray]) -> np.ndarray:
+    """Root-sum-of-squares across uncertainty arrays while preserving all-NaN rows."""
+    valid = [np.asarray(c, dtype=float) for c in components if c is not None]
+    if not valid:
+        return np.array([], dtype=float)
 
-        # ppm → kg/kg
-        r     = r_ppm * 1e-6
-        r_unc = r_ppm_unc * 1e-6
+    stacked = np.stack(valid, axis=0)
+    all_nan = np.all(np.isnan(stacked), axis=0)
+    out = np.sqrt(np.nansum(stacked**2, axis=0))
+    out[all_nan] = np.nan
+    return out
 
-        data['theta'] = virtual_potential_temperature(
-            data['temp'], data['press'], r
+
+def _get_col_or_zeros(df: pd.DataFrame, col: str | None, length: int) -> np.ndarray:
+    """Return numeric float array for `col` if present, otherwise zeros."""
+    if col and col in df.columns:
+        return pd.to_numeric(df[col], errors="coerce").to_numpy(dtype=float)
+    return np.zeros(length, dtype=float)
+
+
+def _ppm_to_pure_if_needed(arr: np.ndarray, ppm_threshold: float = 1.0) -> np.ndarray:
+    """
+    Convert ppm -> pure number (kg/kg) only when values appear to be in ppm.
+    Values above `ppm_threshold` are treated as ppm; already-pure fractions stay as-is.
+    """
+    finite_vals = arr[np.isfinite(arr)]
+    if finite_vals.size > 0 and np.nanmax(finite_vals) > ppm_threshold:
+        return arr * 1e-6
+    return arr
+
+
+def process_variable_uncertainties(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    For each configured variable (excluding `time`):
+    - keep `<var>` and `<var>_uc_ucor`
+    - combine correlated uncertainty columns into `<var>_uc_cor`
+    - recompute `<var>_uc` from `<var>_uc_ucor` and `<var>_uc_cor`
+    """
+    n = len(df)
+    out = pd.DataFrame(index=df.index)
+
+    if "time" in df.columns:
+        out["time"] = df["time"]
+
+    for var, spec in VARIABLE_SPECS.items():
+        if var not in df.columns:
+            continue
+
+        out[var] = pd.to_numeric(df[var], errors="coerce").to_numpy(dtype=float)
+
+        ucor_arr = _get_col_or_zeros(df, spec.get("ucor"), n)
+        out[f"{var}_uc_ucor"] = ucor_arr
+
+        cor_cols = [c for c in spec.get("cor", []) if c in df.columns]
+        cor_arr = (
+            rss([
+                pd.to_numeric(df[c], errors="coerce").to_numpy(dtype=float)
+                for c in cor_cols
+            ])
+            if cor_cols
+            else np.zeros(n, dtype=float)
         )
+        out[f"{var}_uc_cor"] = cor_arr
 
-        data['theta_uc'] = virtual_potential_temperature_uncertainty(
-            data['temp'], data['press'], r,
-            data['temp_uc'], data['press_uc'], r_unc
-        )
+        uc_col = spec.get("uc", f"{var}_uc")
+        out[uc_col] = rss([ucor_arr, cor_arr])
 
-# Apply to all datasets
-for dataset in [hko, lau, lin]:
-    compute_theta(dataset)
+    return out
 
-# ---------------------------------------------------------
-# Save filtered PKLs
-# ---------------------------------------------------------
 
-def filtered_path(path):
-    return path.replace(".pkl", "_preprocessed.pkl")
+def compute_theta_v_with_uncertainties(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    Compute `theta_v` and propagate `temp`, `press`, and `wvmr_mass` uncertainties
+    into `theta_v_uc_ucor`, `theta_v_uc_cor`, and `theta_v_uc`.
+    """
+    required = {"temp", "press", "wvmr_mass"}
+    if not required.issubset(df.columns):
+        return df
 
-hko_out = filtered_path(hko_path)
-lau_out = filtered_path(lau_path)
-lin_out = filtered_path(lin_path)
+    T = pd.to_numeric(df["temp"], errors="coerce").to_numpy(dtype=float)
+    p = pd.to_numeric(df["press"], errors="coerce").to_numpy(dtype=float)
+    r = _ppm_to_pure_if_needed(
+        pd.to_numeric(df["wvmr_mass"], errors="coerce").to_numpy(dtype=float)
+    )
 
-with open(hko_out, "wb") as f:
-    pickle.dump(hko, f)
+    T_ucor = _get_col_or_zeros(df, "temp_uc_ucor", len(df))
+    p_ucor = _get_col_or_zeros(df, "press_uc_ucor", len(df))
+    r_ucor = _ppm_to_pure_if_needed(
+        _get_col_or_zeros(df, "wvmr_mass_uc_ucor", len(df))
+    )
 
-with open(lau_out, "wb") as f:
-    pickle.dump(lau, f)
+    T_cor = _get_col_or_zeros(df, "temp_uc_cor", len(df))
+    p_cor = _get_col_or_zeros(df, "press_uc_cor", len(df))
+    r_cor = _ppm_to_pure_if_needed(
+        _get_col_or_zeros(df, "wvmr_mass_uc_cor", len(df))
+    )
 
-with open(lin_out, "wb") as f:
-    pickle.dump(lin, f)
+    df = df.copy()
+    df["theta_v"] = virtual_potential_temperature(T, p, r)
+    df["theta_v_uc_ucor"] = virtual_potential_temperature_uncertainty(
+        T, p, r, T_ucor, p_ucor, r_ucor
+    )
+    df["theta_v_uc_cor"] = virtual_potential_temperature_uncertainty(
+        T, p, r, T_cor, p_cor, r_cor
+    )
+    df["theta_v_uc"] = rss([
+        df["theta_v_uc_ucor"].to_numpy(),
+        df["theta_v_uc_cor"].to_numpy(),
+    ])
 
-print("Filtered PKLs saved:")
-print(hko_out)
-print(lau_out)
-print(lin_out)
+    return df
 
-# ---------------------------------------------------------
-# Final counts
-# ---------------------------------------------------------
 
-final_hko = len(hko)
-final_lau = len(lau)
-final_lin = len(lin)
+def preprocess_site(dataset: dict) -> dict:
+    """Apply uncertainty consolidation and `theta_v` propagation across a site."""
+    for _, gdp in dataset.items():
+        clean_df = process_variable_uncertainties(gdp.data)
+        gdp.data = compute_theta_v_with_uncertainties(clean_df)
+    return dataset
 
-# ---------------------------------------------------------
-# Summary
-# ---------------------------------------------------------
 
-print("\n================ SUMMARY ================\n")
+def save_preprocessed_pickles(
+    sites: dict[str, dict],
+    output_dir: Path = OUTPUT_DIR,
+    suffix: str = "_preprocessed.pkl",
+) -> dict[str, Path]:
+    """Save one preprocessed pickle per site and return {site: path}."""
+    output_dir.mkdir(parents=True, exist_ok=True)
+    saved: dict[str, Path] = {}
+    for site, dataset in sites.items():
+        out_path = output_dir / f"gdp_2024_{site}{suffix}"
+        with open(out_path, "wb") as f:
+            pickle.dump(dataset, f)
+        saved[site] = out_path
+    return saved
 
-print("Original number of profiles:")
-print(f"HKO: {orig_hko}")
-print(f"LAU: {orig_lau}")
-print(f"LIN: {orig_lin}\n")
 
-print("Deleted due to missing data:")
-print(f"HKO: {del_md_hko}")
-print(f"LAU: {del_md_lau}")
-print(f"LIN: {del_md_lin}\n")
+if __name__ == "__main__":
+    flagged_pids = load_flagged_pids(FLAGGED_PIDS_PATH)
+    sites = load_filtered_sites(PATHS, excluded_pids=flagged_pids)
 
-print("Deleted due to alt_uc anomalies:")
-print(f"HKO: {del_alt_hko}")
-print(f"LAU: {del_alt_lau}")
-print(f"LIN: {del_alt_lin}\n")
+    for site, dataset in sites.items():
+        preprocess_site(dataset)
 
-print("Final number of profiles:")
-print(f"HKO: {final_hko}")
-print(f"LAU: {final_lau}")
-print(f"LIN: {final_lin}")
-
-print("\n=========================================\n")
+    saved_paths = save_preprocessed_pickles(sites, output_dir=OUTPUT_DIR)
+    print(f"Excluded {len(flagged_pids)} flagged PIDs.")
+    for site, out_path in saved_paths.items():
+        print(f"  {site}: {len(sites[site])} profiles -> {out_path}")
