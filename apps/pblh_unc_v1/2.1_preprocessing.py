@@ -1,22 +1,20 @@
 """
 Preprocess GRUAN-style profile datasets (GDPs) after QC flagging:
 - Load raw site pickles and exclude PIDs listed in `1.3_flagged_pids.txt`
+- Convert `wvmr_mass` and its uncertainty components from ppm to pure number (1e-6)
 - For each variable (excluding `time`):
-    - keep `<var>` and uncorrelated uncertainty (`<var>_uc_ucor`)
-    - combine correlated uncertainty terms (`_scor`, `_tcor`) into `<var>_uc_cor`
-    - recompute total uncertainty `<var>_uc`
-- Recompute `theta_v` and propagate input uncertainties into:
-    `theta_v_uc_ucor`, `theta_v_uc_cor`, and `theta_v_uc`
+  - keep `<var>` (preserving variable NaN gaps) and uncorrelated uncertainty (`<var>_uc_ucor`)
+  - combine correlated uncertainty terms (`_scor`, `_tcor`) into `<var>_uc_cor` via RSS
+  - recompute total uncertainty `<var>_uc` via RSS
+- Interpolate missing (`NaN`) values in uncertainty columns while keeping variable gaps
+- Compute `theta_v` and propagate `temp`, `press`, and `wvmr_mass` uncertainties into:
+    `theta_v_uc_ucor`, `theta_v_uc_cor`, and `theta_v_uc` (also interpolating any gaps)
 - Save one preprocessed pickle per site
 """
 
 from pathlib import Path
 import pickle
 import gruanpy as gp
-from gruanpy.physics.formulas import (
-    virtual_potential_temperature,
-    virtual_potential_temperature_uncertainty,
-)
 import numpy as np
 import pandas as pd
 
@@ -29,42 +27,55 @@ PATHS = {
 FLAGGED_PIDS_PATH = Path(r"apps\pblh_unc_v1\1.3_flagged_pids.txt")
 OUTPUT_DIR = Path(r"apps\pblh_unc_v1\pkls")
 
+# Unit conversion & thermodynamic constants
+PPM_TO_PURE = 1e-6
+P0_HPA = 1000.0
+KAPPA = 0.2854
+VIRT_TEMP_COEFF = 0.61
+
 # Base variables (excluding `time`) and their uncertainty columns
 VARIABLE_SPECS = {
     "alt": {
         "ucor": "alt_gph_uc_ucor",
         "cor": ["alt_gph_uc_tcor"],
         "uc": "alt_uc",
+        "scale": 1.0,
     },
     "temp": {
         "ucor": "temp_uc_ucor",
         "cor": ["temp_uc_scor", "temp_uc_tcor"],
         "uc": "temp_uc",
+        "scale": 1.0,
     },
     "rh": {
         "ucor": "rh_uc_ucor",
         "cor": ["rh_uc_tcor"],
         "uc": "rh_uc",
+        "scale": 1.0,
     },
     "press": {
         "ucor": "press_gnss_uc_ucor",
         "cor": ["press_gnss_uc_tcor"],
         "uc": "press_uc",
+        "scale": 1.0,
     },
     "wvmr_mass": {
         "ucor": "wvmr_mass_uc_ucor",
         "cor": ["wvmr_mass_uc_scor", "wvmr_mass_uc_tcor"],
         "uc": "wvmr_mass_uc",
+        "scale": PPM_TO_PURE,
     },
     "wmeri": {
         "ucor": "wmeri_uc_ucor",
         "cor": [],
         "uc": "wmeri_uc",
+        "scale": 1.0,
     },
     "wzon": {
         "ucor": "wzon_uc_ucor",
         "cor": [],
         "uc": "wzon_uc",
+        "scale": 1.0,
     },
 }
 
@@ -108,30 +119,48 @@ def rss(components: list[np.ndarray]) -> np.ndarray:
     return out
 
 
-def _get_col_or_zeros(df: pd.DataFrame, col: str | None, length: int) -> np.ndarray:
-    """Return numeric float array for `col` if present, otherwise zeros."""
+def interpolate_series(arr: np.ndarray, method: str = "linear") -> np.ndarray:
+    """Interpolate missing values (`NaN`) in a 1D array across both interior and edge gaps."""
+    s = pd.Series(np.asarray(arr, dtype=float))
+    if not s.isna().any():
+        return s.to_numpy(dtype=float)
+    if not s.notna().any():
+        return np.zeros(len(s), dtype=float)
+    return s.interpolate(method=method, limit_direction="both").to_numpy(dtype=float)
+
+
+def interpolate_uncertainty_columns(df: pd.DataFrame, method: str = "linear") -> pd.DataFrame:
+    """Interpolate `NaN` gaps in all uncertainty columns while leaving variable gaps intact."""
+    out = df.copy()
+    uc_cols = [col for col in out.columns if "_uc" in col]
+    for col in uc_cols:
+        out[col] = interpolate_series(out[col].to_numpy(dtype=float), method=method)
+    return out
+
+
+def _get_numeric_col(
+    df: pd.DataFrame,
+    col: str | None,
+    length: int,
+    scale: float = 1.0,
+    default_zeros: bool = True,
+) -> np.ndarray:
+    """Return scaled numeric float array for `col`, or zeros/NaNs if missing."""
     if col and col in df.columns:
-        return pd.to_numeric(df[col], errors="coerce").to_numpy(dtype=float)
-    return np.zeros(length, dtype=float)
-
-
-def _ppm_to_pure_if_needed(arr: np.ndarray, ppm_threshold: float = 1.0) -> np.ndarray:
-    """
-    Convert ppm -> pure number (kg/kg) only when values appear to be in ppm.
-    Values above `ppm_threshold` are treated as ppm; already-pure fractions stay as-is.
-    """
-    finite_vals = arr[np.isfinite(arr)]
-    if finite_vals.size > 0 and np.nanmax(finite_vals) > ppm_threshold:
-        return arr * 1e-6
-    return arr
+        return pd.to_numeric(df[col], errors="coerce").to_numpy(dtype=float) * scale
+    if default_zeros:
+        return np.zeros(length, dtype=float)
+    return np.full(length, np.nan, dtype=float)
 
 
 def process_variable_uncertainties(df: pd.DataFrame) -> pd.DataFrame:
     """
     For each configured variable (excluding `time`):
-    - keep `<var>` and `<var>_uc_ucor`
-    - combine correlated uncertainty columns into `<var>_uc_cor`
-    - recompute `<var>_uc` from `<var>_uc_ucor` and `<var>_uc_cor`
+    - apply unit scaling (e.g., ppm -> pure number for `wvmr_mass`)
+    - keep `<var>` (preserving NaNs) and uncorrelated uncertainty `<var>_uc_ucor`
+    - combine correlated uncertainty columns (`_scor`, `_tcor`) into `<var>_uc_cor` via RSS
+    - recompute total uncertainty `<var>_uc` via RSS
+    - interpolate missing values in uncertainty columns
     """
     n = len(df)
     out = pd.DataFrame(index=df.index)
@@ -143,73 +172,95 @@ def process_variable_uncertainties(df: pd.DataFrame) -> pd.DataFrame:
         if var not in df.columns:
             continue
 
-        out[var] = pd.to_numeric(df[var], errors="coerce").to_numpy(dtype=float)
+        scale = float(spec.get("scale", 1.0))
 
-        ucor_arr = _get_col_or_zeros(df, spec.get("ucor"), n)
-        out[f"{var}_uc_ucor"] = ucor_arr
+        # Keep variable gaps intact
+        out[var] = _get_numeric_col(df, var, n, scale=scale, default_zeros=False)
+
+        ucor_arr = _get_numeric_col(df, spec.get("ucor"), n, scale=scale, default_zeros=True)
+        out[f"{var}_uc_ucor"] = interpolate_series(ucor_arr)
 
         cor_cols = [c for c in spec.get("cor", []) if c in df.columns]
         cor_arr = (
             rss([
-                pd.to_numeric(df[c], errors="coerce").to_numpy(dtype=float)
+                _get_numeric_col(df, c, n, scale=scale, default_zeros=True)
                 for c in cor_cols
             ])
             if cor_cols
             else np.zeros(n, dtype=float)
         )
-        out[f"{var}_uc_cor"] = cor_arr
+        out[f"{var}_uc_cor"] = interpolate_series(cor_arr)
 
         uc_col = spec.get("uc", f"{var}_uc")
-        out[uc_col] = rss([ucor_arr, cor_arr])
+        out[uc_col] = interpolate_series(rss([out[f"{var}_uc_ucor"].to_numpy(), out[f"{var}_uc_cor"].to_numpy()]))
 
     return out
 
 
-def compute_theta_v_with_uncertainties(df: pd.DataFrame) -> pd.DataFrame:
+def compute_theta_v_with_uncertainties(
+    df: pd.DataFrame,
+    p0: float = P0_HPA,
+    kappa: float = KAPPA,
+    virt_coeff: float = VIRT_TEMP_COEFF,
+) -> pd.DataFrame:
     """
-    Compute `theta_v` and propagate `temp`, `press`, and `wvmr_mass` uncertainties
-    into `theta_v_uc_ucor`, `theta_v_uc_cor`, and `theta_v_uc`.
+    Compute `theta_v` (preserving gaps where `T`, `p`, or `r` are missing) and propagate
+    `temp`, `press`, and `wvmr_mass` uncertainties into `theta_v_uc_ucor`, `theta_v_uc_cor`,
+    and `theta_v_uc` (interpolating any gaps in the resulting uncertainties).
     """
     required = {"temp", "press", "wvmr_mass"}
     if not required.issubset(df.columns):
         return df
 
-    T = pd.to_numeric(df["temp"], errors="coerce").to_numpy(dtype=float)
-    p = pd.to_numeric(df["press"], errors="coerce").to_numpy(dtype=float)
-    r = _ppm_to_pure_if_needed(
-        pd.to_numeric(df["wvmr_mass"], errors="coerce").to_numpy(dtype=float)
-    )
+    n = len(df)
+    T = _get_numeric_col(df, "temp", n, scale=1.0, default_zeros=False)
+    p = _get_numeric_col(df, "press", n, scale=1.0, default_zeros=False)
+    r = _get_numeric_col(df, "wvmr_mass", n, scale=1.0, default_zeros=False)
 
-    T_ucor = _get_col_or_zeros(df, "temp_uc_ucor", len(df))
-    p_ucor = _get_col_or_zeros(df, "press_uc_ucor", len(df))
-    r_ucor = _ppm_to_pure_if_needed(
-        _get_col_or_zeros(df, "wvmr_mass_uc_ucor", len(df))
-    )
+    T_ucor = interpolate_series(_get_numeric_col(df, "temp_uc_ucor", n, scale=1.0, default_zeros=True))
+    p_ucor = interpolate_series(_get_numeric_col(df, "press_uc_ucor", n, scale=1.0, default_zeros=True))
+    r_ucor = interpolate_series(_get_numeric_col(df, "wvmr_mass_uc_ucor", n, scale=1.0, default_zeros=True))
 
-    T_cor = _get_col_or_zeros(df, "temp_uc_cor", len(df))
-    p_cor = _get_col_or_zeros(df, "press_uc_cor", len(df))
-    r_cor = _ppm_to_pure_if_needed(
-        _get_col_or_zeros(df, "wvmr_mass_uc_cor", len(df))
-    )
+    T_cor = interpolate_series(_get_numeric_col(df, "temp_uc_cor", n, scale=1.0, default_zeros=True))
+    p_cor = interpolate_series(_get_numeric_col(df, "press_uc_cor", n, scale=1.0, default_zeros=True))
+    r_cor = interpolate_series(_get_numeric_col(df, "wvmr_mass_uc_cor", n, scale=1.0, default_zeros=True))
 
-    df = df.copy()
-    df["theta_v"] = virtual_potential_temperature(T, p, r)
-    df["theta_v_uc_ucor"] = virtual_potential_temperature_uncertainty(
-        T, p, r, T_ucor, p_ucor, r_ucor
-    )
-    df["theta_v_uc_cor"] = virtual_potential_temperature_uncertainty(
-        T, p, r, T_cor, p_cor, r_cor
-    )
-    df["theta_v_uc"] = rss([
-        df["theta_v_uc_ucor"].to_numpy(),
-        df["theta_v_uc_cor"].to_numpy(),
-    ])
+    exner_factor = (p0 / p) ** kappa
+    moist_factor = 1.0 + virt_coeff * r
 
-    return df
+    theta_v = T * exner_factor * moist_factor
+
+    # Partial derivatives of theta_v with respect to T, p, and r
+    dtheta_dT = exner_factor * moist_factor
+    dtheta_dp = -kappa * T * exner_factor * (moist_factor / p)
+    dtheta_dr = virt_coeff * T * exner_factor
+
+    theta_v_ucor = interpolate_series(
+        rss([
+            dtheta_dT * T_ucor,
+            dtheta_dp * p_ucor,
+            dtheta_dr * r_ucor,
+        ])
+    )
+    theta_v_cor = interpolate_series(
+        rss([
+            dtheta_dT * T_cor,
+            dtheta_dp * p_cor,
+            dtheta_dr * r_cor,
+        ])
+    )
+    theta_v_uc = interpolate_series(rss([theta_v_ucor, theta_v_cor]))
+
+    out = df.copy()
+    out["theta_v"] = theta_v
+    out["theta_v_uc_ucor"] = theta_v_ucor
+    out["theta_v_uc_cor"] = theta_v_cor
+    out["theta_v_uc"] = theta_v_uc
+    return interpolate_uncertainty_columns(out)
 
 
 def preprocess_site(dataset: dict) -> dict:
-    """Apply uncertainty consolidation and `theta_v` propagation across a site."""
+    """Apply uncertainty consolidation, gap interpolation, and `theta_v` propagation."""
     for _, gdp in dataset.items():
         clean_df = process_variable_uncertainties(gdp.data)
         gdp.data = compute_theta_v_with_uncertainties(clean_df)
@@ -227,7 +278,7 @@ def save_preprocessed_pickles(
     for site, dataset in sites.items():
         out_path = output_dir / f"gdp_2024_{site}{suffix}"
         with open(out_path, "wb") as f:
-            pickle.dump(dataset, f)
+            pickle.dump(dataset, f, protocol=pickle.HIGHEST_PROTOCOL)
         saved[site] = out_path
     return saved
 

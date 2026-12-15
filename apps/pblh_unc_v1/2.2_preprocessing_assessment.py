@@ -1,7 +1,7 @@
 """
 Post-preprocessing quality check and launch summary across HKO, LAU, and LIN:
 - Print available columns in `gdp.data`
-- Print min and max of `theta_v` and `wvmr_mass` variables and uncertainties
+- Compute min, max, and NaN counts across every variable in `gdp.data`
 - Summarize launches by time of day, season, and local hour
 - Plot stacked bar charts for day/night and seasonal distributions
 """
@@ -20,8 +20,6 @@ PATHS = {
     "LIN": Path(r"apps\pblh_unc_v1\pkls\gdp_2024_LIN_preprocessed.pkl"),
 }
 
-THETA_COLS = ["theta_v", "theta_v_uc_ucor", "theta_v_uc_cor", "theta_v_uc"]
-WVMR_COLS = ["wvmr_mass", "wvmr_mass_uc_ucor", "wvmr_mass_uc_cor", "wvmr_mass_uc"]
 SITE_ORDER = ["LIN", "HKO", "LAU"]
 DN_CATEGORIES = ["daytime", "nighttime"]
 SEASON_CATEGORIES = ["winter", "spring", "summer", "autumn"]
@@ -44,53 +42,61 @@ def print_gdp_columns(sites: dict[str, dict]) -> None:
         print(f"{site} (sample pid={first_pid}, {len(cols)} cols): {cols}")
 
 
-def _resolve_columns(df: pd.DataFrame, target_cols: list[str], fallback_cols: list[str] | None = None) -> list[str]:
-    """Return columns present in `df` from `target_cols`, or `fallback_cols` if none match."""
-    present = [c for c in target_cols if c in df.columns]
-    if present:
-        return present
-    if fallback_cols:
-        return [c for c in fallback_cols if c in df.columns]
-    return []
-
-
-def check_columns_minmax(
-    sites: dict[str, dict],
-    cols: list[str],
-    fallback_cols: list[str] | None = None,
-    label: str = "COLUMNS",
-) -> pd.DataFrame:
-    """Compute overall min and max across all sites and profiles for given columns."""
-    var_order: list[str] = []
+def _collect_all_columns(
+    sites: dict[str, dict], exclude_cols: set[str] | None = None
+) -> list[str]:
+    """Collect all column names present across `gdp.data` in first-seen order."""
+    excluded = exclude_cols or set()
+    ordered: list[str] = []
     for dataset in sites.values():
         for gdp in dataset.values():
-            for col in _resolve_columns(gdp.data, cols, fallback_cols):
-                if col not in var_order:
-                    var_order.append(col)
+            for col in gdp.data.columns:
+                if col not in excluded and col not in ordered:
+                    ordered.append(col)
+    return ordered
 
+
+def check_all_variables_minmax(
+    sites: dict[str, dict],
+    exclude_cols: set[str] | None = None,
+) -> pd.DataFrame:
+    """Compute overall min, max, and NaN count across all sites and profiles."""
+    var_order = _collect_all_columns(sites, exclude_cols=exclude_cols)
     rows = []
-    for col in var_order:
+
+    for col in tqdm.tqdm(var_order, desc="Min/Max & NaN count"):
         overall_min = np.inf
         overall_max = -np.inf
+        non_null_count = 0
+        nan_count = 0
 
-        for dataset in tqdm.tqdm(sites.values(), desc=f"Min/Max ({col})"):
+        for dataset in sites.values():
             for gdp in dataset.values():
                 if col not in gdp.data.columns:
                     continue
-                s = pd.to_numeric(gdp.data[col], errors="coerce").dropna()
-                if not s.empty:
-                    overall_min = min(overall_min, float(s.min()))
-                    overall_max = max(overall_max, float(s.max()))
+                num_s = pd.to_numeric(gdp.data[col], errors="coerce")
+                nan_count += int(num_s.isna().sum())
+                valid_s = num_s.dropna()
+                if not valid_s.empty:
+                    non_null_count += int(valid_s.size)
+                    overall_min = min(overall_min, float(valid_s.min()))
+                    overall_max = max(overall_max, float(valid_s.max()))
 
         rows.append({
             "variable": col,
+            "non_null_samples": non_null_count,
+            "nan_count": nan_count,
             "min": overall_min if np.isfinite(overall_min) else np.nan,
             "max": overall_max if np.isfinite(overall_max) else np.nan,
         })
 
-    df_out = pd.DataFrame(rows).set_index("variable") if rows else pd.DataFrame(columns=["min", "max"])
-    print(f"\n=== {label} MIN & MAX ===")
-    print(df_out.to_string(float_format=lambda x: f"{x:.6f}"))
+    df_out = (
+        pd.DataFrame(rows).set_index("variable")
+        if rows
+        else pd.DataFrame(columns=["non_null_samples", "nan_count", "min", "max"])
+    )
+    print("\n=== ALL VARIABLES MIN, MAX & NAN COUNT ===")
+    print(df_out.to_string(float_format=lambda x: f"{x:.6g}"))
     return df_out
 
 
@@ -113,6 +119,30 @@ def analyze_site(dataset: dict, site_key: str) -> tuple[Counter, Counter, Counte
         hours[hh] += 1
 
     return day_night, seasons, hours
+
+
+def print_launch_summary(
+    site_summaries: dict[str, tuple[Counter, Counter, Counter]],
+    site_order: list[str] = SITE_ORDER,
+) -> None:
+    """Print launch counts by time of day, season, and local hour for each site."""
+    ordered_sites = [s for s in site_order if s in site_summaries]
+    print("\n=== LAUNCH SUMMARY BY SITE ===")
+    for site in ordered_sites:
+        dn, seasons, hours = site_summaries[site]
+        total = sum(dn.values())
+        dn_str = ", ".join(f"{k}: {dn.get(k, 0)}" for k in DN_CATEGORIES)
+        extra_dn = {k: v for k, v in dn.items() if k not in DN_CATEGORIES}
+        if extra_dn:
+            dn_str += ", " + ", ".join(f"{k}: {v}" for k, v in extra_dn.items())
+
+        season_str = ", ".join(f"{k}: {seasons.get(k, 0)}" for k in SEASON_CATEGORIES)
+        hour_str = ", ".join(f"{h:02d}h: {hours[h]}" for h in sorted(hours))
+
+        print(f"\n[{site}] Total profiles: {total}")
+        print(f"  Time of day : {dn_str}")
+        print(f"  Season      : {season_str}")
+        print(f"  Local hours : {hour_str}")
 
 
 def prepare_stacked(counter_dicts: list[Counter], categories: list[str]) -> np.ndarray:
@@ -190,20 +220,12 @@ if __name__ == "__main__":
     sites = load_preprocessed_sites(PATHS)
     print_gdp_columns(sites)
 
-    check_columns_minmax(
-        sites,
-        cols=THETA_COLS,
-        fallback_cols=["theta", "theta_uc"],
-        label="THETA_V",
-    )
-    check_columns_minmax(
-        sites,
-        cols=WVMR_COLS,
-        label="WVMR_MASS",
-    )
+    # Exclude `time` if it is a datetime/timestamp column; remove from exclude_cols if numeric
+    check_all_variables_minmax(sites, exclude_cols={"time"})
 
     site_summaries = {
         site_key: analyze_site(dataset, site_key)
         for site_key, dataset in sites.items()
     }
+    print_launch_summary(site_summaries, site_order=SITE_ORDER)
     plot_launch_distributions(site_summaries, site_order=SITE_ORDER)

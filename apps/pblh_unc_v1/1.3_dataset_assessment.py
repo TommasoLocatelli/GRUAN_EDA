@@ -189,7 +189,6 @@ if __name__ == "__main__":
         "time",
         "alt", "alt_uc", "alt_gph_uc_ucor", "alt_gph_uc_tcor",
         "temp", "temp_uc", "temp_uc_ucor", "temp_uc_scor", "temp_uc_tcor",
-        "theta_v", "theta_v_uc_ucor", "theta_v_uc_cor",
         "rh", "rh_uc", "rh_uc_ucor", "rh_uc_tcor",
         "press", "press_uc", "press_gnss_uc_ucor", "press_gnss_uc_tcor",
         "wvmr_mass", "wvmr_mass_uc", "wvmr_mass_uc_ucor", "wvmr_mass_uc_scor", "wvmr_mass_uc_tcor",
