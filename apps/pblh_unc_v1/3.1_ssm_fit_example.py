@@ -48,7 +48,7 @@ if __name__ == "__main__":
     vars_to_fit = ["alt", "wzon", "rh", "wmeri", "theta_v"]
     gruan_unc_coefs = [1.0]  # e.g., [0.1, 1.0, 10.0]
 
-    for pid, gdp in list(dataset.items())[:1]:
+    for pid, gdp in list(dataset.items())[1:2]:
         data = gdp.data
         time_vals = data["time"] if "time" in data.columns else None
 
