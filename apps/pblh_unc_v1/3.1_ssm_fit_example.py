@@ -12,7 +12,7 @@ from gruanpy.ssm.meas_bias import (
     FixedMeasBiasLLT,
     FixedMeasBiasDetLLT,
 )
-from ssm_fit_utils import VAR_TO_UNITS, report_smoothing_goodness
+from apps.pblh_unc_v1.ssm_fit_report_utils import VAR_TO_UNITS, report_smoothing_goodness
 
 PATHS = {
     "HKO": Path(r"apps\pblh_unc_v1\pkls\gdp_2024_HKO_preprocessed.pkl"),
@@ -29,7 +29,7 @@ MODEL_FAMILIES = [
     (DeterministicLevelLLT, FixedMeasDetLLT, FixedMeasBiasDetLLT),
 ]
 
-
+ZOOM=(60, 200)
 def _build_report_path(
     root: Path,
     pid: str,
@@ -124,7 +124,7 @@ if __name__ == "__main__":
                                 f"fixed_uc{coef_suffix}",
                             ),
                             plot=False,
-                            zoom=(80, 100),
+                            zoom=ZOOM,
                             var=var,
                             use_sigma2=True,
                             time_vals=time_vals,
@@ -156,7 +156,7 @@ if __name__ == "__main__":
                                     f"fixed_uc_ucor{coef_suffix}",
                                 ),
                                 plot=False,
-                                zoom=(80, 100),
+                                zoom=ZOOM,
                                 var=var,
                                 use_sigma2=True,
                                 time_vals=time_vals,
@@ -189,7 +189,7 @@ if __name__ == "__main__":
                                     f"fixed_uc_ucor_bias_uc_cor{coef_suffix}",
                                 ),
                                 plot=False,
-                                zoom=(80, 100),
+                                zoom=ZOOM,
                                 var=var,
                                 model_kwargs={"bias_magnitude": bias_magnitude},
                                 use_sigma2=True,

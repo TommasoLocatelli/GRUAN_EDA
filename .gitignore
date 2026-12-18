@@ -20,6 +20,11 @@ temp/*
 *.csv
 *.pdf
 
+# SSM outputs and simulation draws
+apps/pblh_unc_v1/outputs/
+*.parquet
+*.npz
+
 # Distribution / packaging
 .Python
 build/

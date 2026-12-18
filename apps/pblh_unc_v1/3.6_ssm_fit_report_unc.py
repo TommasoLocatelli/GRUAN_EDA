@@ -1,6 +1,6 @@
 import gruanpy as gp
 from gruanpy.ssm.univariate import UnivariateLLL, UnivariateLLT, DeterministicLevelLLT, UnivariateLLT_AR1
-from ssm_fit_utils import report_smoothing_goodness
+from apps.pblh_unc_v1.ssm_fit_report_utils import report_smoothing_goodness
 from tqdm import tqdm
 
 hko_path = r"apps\pblh_unc_v1\pkls\gdp_2024__HKO-RS-01_2024_unc.pkl"
