@@ -1,106 +1,133 @@
-"""
-This script reads GDPs and builds a pickle containing them for each site.
-Logs are saved in the logs/ subfolder.
-"""
+"""Read GRUAN GDP NetCDF files and build per-site raw pickles in cache/raw_pickles/."""
+
+from __future__ import annotations
+
+import argparse
 import gc
-import os
 import pickle
 import time
+import traceback
 from datetime import datetime
-import gruanpy as gp
+from pathlib import Path
+
 import tqdm
 
-to_drop = {'theta_v', 'theta_v_uc_ucor', 'theta_v_uc_cor'}
-clms = [c for c in gp.COLUMNS_OF_INTEREST if c not in to_drop]
+import gruanpy as gp
+from config import RAW_PKL_PATHS, RAW_SITE_FOLDERS, RunLayout, SITES
 
-# --- Logging setup ---
-LOG_DIR = "apps\pblh_unc_v1\logs"
-os.makedirs(LOG_DIR, exist_ok=True)
+TO_DROP = {"theta_v", "theta_v_uc_ucor", "theta_v_uc_cor"}
+COLUMNS = [c for c in gp.COLUMNS_OF_INTEREST if c not in TO_DROP]
 
-log_path = os.path.join(LOG_DIR, f"gdp_loader_{datetime.now().strftime('%Y%m%d_%H%M%S')}.log")
 
-def log(msg):
-    with open(log_path, "a", encoding="utf-8") as lf:
-        lf.write(msg + "\n")
+def _make_logger(log_path: Path):
+    log_path.parent.mkdir(parents=True, exist_ok=True)
 
-# ---------------------------------------------
+    def log(msg: str) -> None:
+        with open(log_path, "a", encoding="utf-8") as lf:
+            lf.write(msg + "\n")
 
-start_time = time.time()
+    return log
 
-folders = [
-    r'data\products_RS41-GDP-1_HKO-RS-01_2024',
-    r'data\products_RS41-GDP-1_LAU-RS-02_2024',
-    r'data\products_RS41-GDP-1_LIN-RS-01_2024'
-]
-for folder in folders:
-    dataset = {}
-    output_path = None
 
-    if not os.path.isdir(folder):
-        log(f"Warning: folder not found -> {folder}")
-        del dataset, output_path
-        gc.collect()
-        continue
+def build_site_dataset(
+    site: str,
+    folder: Path,
+    output_path: Path,
+    log,
+    upper_bound: float = 4000.0,
+    filter_lin_synoptic: bool = True,
+) -> Path | None:
+    dataset: dict = {}
 
-    nc_files = [
-        os.path.join(folder, f)
-        for f in os.listdir(folder)
-        if f.endswith(".nc")
-    ]
+    if not folder.is_dir():
+        log(f"[{site}] Warning: folder not found -> {folder}")
+        return None
 
-    log(f"{folder}: {len(nc_files)} .nc files")
+    nc_files = sorted(folder.glob("*.nc"))
+    log(f"[{site}] {folder}: {len(nc_files)} .nc files")
 
-    if len(nc_files) == 0:
-        log(f"No .nc files found in {folder}")
-        del dataset, nc_files, output_path
-        gc.collect()
-        continue
+    if not nc_files:
+        log(f"[{site}] No .nc files found in {folder}")
+        return None
 
-    if folder == r"data\products_RS41-GDP-1_LIN-RS-01_2024":
+    if site == "LIN" and filter_lin_synoptic:
         nc_files = [
-            f for f in nc_files
-            if ("T000000" in f or "T120000" in f)
+            f for f in nc_files if ("T000000" in f.name or "T120000" in f.name)
         ]
-        log(f"Keeping only T00 and T12 files: {len(nc_files)} found")
+        log(f"[{site}] Keeping only T00 and T12 files: {len(nc_files)} found")
 
-    g = None
-    pid = None
-    tod = None
-
-    for nc in tqdm.tqdm(nc_files[:]):
+    for nc in tqdm.tqdm(nc_files, desc=f"{site} GDP"):
         try:
-            g = gp.read_gdp(nc, upper_bound=4000, columns=clms)
-            pid = g.global_attrs[g.global_attrs["Attribute"] == "g.Product.Id"]["Value"].values[0]
-            tod = gp.get_time_of_day(g)
+            gdp = gp.read_gdp(nc, upper_bound=upper_bound, columns=COLUMNS)
+            pid = gdp.get_global_attr("g.Product.Id")
+            if pid is None:
+                raise KeyError("Missing global attribute 'g.Product.Id'")
+            pid = str(pid)
 
+            tod = gp.get_time_of_day(gdp)
             if tod == "twilight":
-                log(f"Skip twilight, Product.Id detected: {pid} (skipping {nc})")
+                log(f"[{site}] Skip twilight, Product.Id={pid} ({nc.name})")
                 continue
 
             if pid in dataset:
-                log(f"Duplicate Product.Id detected: {pid} (skipping {nc})")
+                log(f"[{site}] Duplicate Product.Id={pid} (skipping {nc.name})")
                 continue
 
-            dataset[pid] = g
+            dataset[pid] = gdp
+        except Exception as exc:
+            log(f"[{site}] Error reading {nc}: {exc}")
+            log(traceback.format_exc().rstrip())
 
-        except Exception as e:
-            log(f"Error reading {nc}: {e}")
+    log(f"[{site}] Total unique profiles loaded: {len(dataset)}")
 
-    log(f"Total unique profiles loaded: {len(dataset)}")
-
-    output_path = f"apps\\pblh_unc_v1\\pkls\\gdp_2024_{folder[25:-5]}.pkl"
+    output_path.parent.mkdir(parents=True, exist_ok=True)
     with open(output_path, "wb") as f:
         pickle.dump(dataset, f, protocol=pickle.HIGHEST_PROTOCOL)
 
-    log(f"Dataset saved to: {output_path}")
+    log(f"[{site}] Dataset saved to: {output_path}")
 
-    # Free per-site memory before the next folder
-    del dataset, nc_files, output_path, g, pid, tod
+    del dataset, nc_files
     gc.collect()
+    return output_path
 
-# <-- end timer
-end_time = time.time()
-elapsed = end_time - start_time
-log(f"Total execution time: {elapsed:.2f} seconds")
 
-log(f"Log saved to: {log_path}")
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Build raw per-site GRUAN GDP pickles.")
+    parser.add_argument("--sites", nargs="+", default=SITES, choices=SITES)
+    parser.add_argument("--run-id", default=None, help="Run ID for logs under runs/<run_id>/logs.")
+    parser.add_argument("--upper-bound", type=float, default=4000.0)
+    parser.add_argument(
+        "--no-lin-filter",
+        action="store_true",
+        help="Include all LIN launch times instead of only T000000 and T120000.",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    layout = RunLayout(run_id=args.run_id) if args.run_id else RunLayout()
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    log_path = layout.logs_dir / f"gdp_loader_{stamp}.log"
+    log = _make_logger(log_path)
+
+    start_time = time.time()
+    for site in args.sites:
+        build_site_dataset(
+            site=site,
+            folder=RAW_SITE_FOLDERS[site],
+            output_path=RAW_PKL_PATHS[site],
+            log=log,
+            upper_bound=args.upper_bound,
+            filter_lin_synoptic=not args.no_lin_filter,
+        )
+
+    elapsed = time.time() - start_time
+    log(f"Total execution time: {elapsed:.2f} seconds")
+    log(f"Log saved to: {log_path}")
+    print(f"Done in {elapsed:.2f}s. Log: {log_path}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

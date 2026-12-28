@@ -1,36 +1,20 @@
+"""Diagnostic and model-selection assessment for 3.2 SSM fit summaries."""
+
 from __future__ import annotations
 
+import argparse
 import json
 from pathlib import Path
 
-import gruanpy as gp
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import seaborn as sns
 
-FIT_ROOT = Path(r"apps\pblh_unc_v1\outputs\3.2_ten_test")
-SITES = ["HKO", "LAU", "LIN"]
-VARIABLES = ["alt", "theta_v", "rh", "wzon", "wmeri"]
+import gruanpy as gp
+from config import PREPROC_PATHS, RunLayout, SITES, VARIABLES
 
-PREPROC_PATHS: dict[str, Path] = {
-    "HKO": Path(r"apps\pblh_unc_v1\pkls\gdp_2024_HKO_preprocessed.pkl"),
-    "LAU": Path(r"apps\pblh_unc_v1\pkls\gdp_2024_LAU_preprocessed.pkl"),
-    "LIN": Path(r"apps\pblh_unc_v1\pkls\gdp_2024_LIN_preprocessed.pkl"),
-}
-
-# Set after inspecting Step 2 (or leave None to use the highest-loglik optimizer per row)
-SELECTED_OPTIMIZER: str | None = None
-
-# Toggle steps
-RUN_STEP1_INTEGRITY = True
-RUN_STEP2_OPTIMIZER = True
-RUN_STEP3_MODEL_FAMILY = True
-RUN_STEP4_UNCERTAINTY = True
-RUN_STEP5_SIGMA = True
-SHOW_PLOTS = True
-
-PALETTE = {"LLL": "#1f77b4", "LLT": "#ff7f0e", "DetLLT": "#2ca02c"}
+PALETTE: dict[str, str] = {"LLL": "#1f77b4", "LLT": "#ff7f0e", "DetLLT": "#2ca02c"}
 
 
 def _parse_params(raw: object) -> dict:
@@ -43,10 +27,13 @@ def _parse_params(raw: object) -> dict:
         return {}
 
 
-def load_summaries(fit_root: Path = FIT_ROOT, sites: list[str] = SITES) -> pd.DataFrame:
+def load_summaries(
+    fits_root: Path,
+    sites: list[str] = SITES,
+) -> pd.DataFrame:
     frames = []
     for site in sites:
-        p = fit_root / site / "fit_summaries.parquet"
+        p = fits_root / site / "fit_summaries.parquet"
         if not p.exists():
             print(f"[warn] Missing {p}, skipping.")
             continue
@@ -56,7 +43,7 @@ def load_summaries(fit_root: Path = FIT_ROOT, sites: list[str] = SITES) -> pd.Da
         frames.append(df)
 
     if not frames:
-        raise FileNotFoundError(f"No fit_summaries.parquet files found under {fit_root}")
+        raise FileNotFoundError(f"No fit_summaries.parquet files found under {fits_root}")
 
     df = pd.concat(frames, ignore_index=True)
     df = df.rename(columns={"var": "variable", "model_family": "model", "llf": "loglik"})
@@ -95,14 +82,26 @@ def step1_integrity(df: pd.DataFrame) -> pd.DataFrame:
 
     if "sim_path" in df.columns:
         sim_paths = [Path(p) for p in ok["sim_path"].dropna().unique()]
-        missing_sims = sum(1 for p in sim_paths if not p.exists())
+        missing_sims = 0
+        invalid_sims = 0
         sample_shape = None
         for p in sim_paths:
-            if p.exists():
+            if not p.exists():
+                missing_sims += 1
+                continue
+            try:
                 with np.load(p) as z:
-                    sample_shape = z["simulated_state"].shape
-                break
-        print(f"Sim files checked: {len(sim_paths)} | missing: {missing_sims} | sample shape: {sample_shape}")
+                    arr = z["simulated_state"]
+                if arr.ndim < 2 or not np.isfinite(arr).any():
+                    invalid_sims += 1
+                elif sample_shape is None:
+                    sample_shape = arr.shape
+            except Exception:
+                invalid_sims += 1
+        print(
+            f"Sim files checked: {len(sim_paths)} | missing: {missing_sims} | "
+            f"invalid: {invalid_sims} | sample shape: {sample_shape}"
+        )
 
     return ok
 
@@ -110,7 +109,7 @@ def step1_integrity(df: pd.DataFrame) -> pd.DataFrame:
 # ---------------------------------------------------------------------------
 # Step 2: Optimizer Selection
 # ---------------------------------------------------------------------------
-def step2_optimizer(ok: pd.DataFrame) -> str:
+def step2_optimizer(ok: pd.DataFrame, selected_optimizer: str | None = None) -> str:
     print("\n" + "=" * 80 + "\nSTEP 2: OPTIMIZER SELECTION\n" + "=" * 80)
     conv_tbl = (
         ok.groupby("optimizer")
@@ -132,8 +131,8 @@ def step2_optimizer(ok: pd.DataFrame) -> str:
         best_opt = conv.loc[best_idx, "optimizer"].value_counts(normalize=True).mul(100).round(1)
         print("\nShare of highest loglik (%):\n", best_opt)
 
-    if SELECTED_OPTIMIZER is not None:
-        return SELECTED_OPTIMIZER
+    if selected_optimizer is not None:
+        return selected_optimizer
     return str(conv_tbl.index[0])
 
 
@@ -160,14 +159,14 @@ def step3_model_family(ok: pd.DataFrame, optimizer: str) -> None:
 # ---------------------------------------------------------------------------
 # Step 4: Uncertainty & Bias Variant Comparison
 # ---------------------------------------------------------------------------
-def step4_uncertainty(ok: pd.DataFrame, optimizer: str) -> None:
+def step4_uncertainty(ok: pd.DataFrame, optimizer: str, show_plots: bool = True) -> None:
     print(f"\n" + "=" * 80 + f"\nSTEP 4: UNCERTAINTY & BIAS VARIANTS (opt={optimizer})\n" + "=" * 80)
     sub = ok[(ok["optimizer"] == optimizer) & ok["converged"]].copy()
     if sub.empty:
         print("No converged rows for selected optimizer.")
         return
 
-    sub["variable"] = pd.Categorical(sub["variable"], VARIABLES, ordered=True)
+    sub["variable"] = pd.Categorical(sub["variable"], list(VARIABLES), ordered=True)
     tbl = (
         sub.groupby(["variable", "model", "variant"], observed=False)[["rmse", "mae", "bias"]]
         .mean()
@@ -175,13 +174,12 @@ def step4_uncertainty(ok: pd.DataFrame, optimizer: str) -> None:
     )
     print(tbl)
 
-    if not SHOW_PLOTS:
+    if not show_plots:
         return
 
     for var in VARIABLES:
-        piv = (
-            sub[sub["variable"] == var]
-            .pivot_table(index=["model", "site", "pid"], columns="variant", values="rmse")
+        piv = sub[sub["variable"] == var].pivot_table(
+            index=["model", "site", "pid"], columns="variant", values="rmse"
         )
         if not {"mle", "fixed_uc"}.issubset(piv.columns):
             continue
@@ -189,19 +187,22 @@ def step4_uncertainty(ok: pd.DataFrame, optimizer: str) -> None:
         if piv.empty:
             continue
         fig, ax = plt.subplots(figsize=(6, 5))
-        sns.scatterplot(data=piv, x="mle", y="fixed_uc", hue="model", palette=PALETTE, alpha=0.5, ax=ax)
+        sns.scatterplot(
+            data=piv, x="mle", y="fixed_uc", hue="model", palette=PALETTE, alpha=0.5, ax=ax
+        )
         lo = float(min(piv["mle"].min(), piv["fixed_uc"].min()))
         hi = float(max(piv["mle"].max(), piv["fixed_uc"].max()))
         ax.plot([lo, hi], [lo, hi], "k--", lw=1)
         ax.set_title(f"{var} RMSE: MLE vs fixed_uc")
-        plt.tight_layout()
+        fig.tight_layout()
         plt.show()
+        plt.close(fig)
 
 
 # ---------------------------------------------------------------------------
 # Step 5: Variance / Sigma Diagnostics
 # ---------------------------------------------------------------------------
-def step5_sigma(ok: pd.DataFrame, optimizer: str) -> None:
+def step5_sigma(ok: pd.DataFrame, optimizer: str, sites: list[str] = SITES) -> None:
     print(f"\n" + "=" * 80 + f"\nSTEP 5: SIGMA DIAGNOSTICS (opt={optimizer})\n" + "=" * 80)
     sub = ok[(ok["optimizer"] == optimizer) & ok["converged"]].copy()
     if sub.empty:
@@ -216,9 +217,8 @@ def step5_sigma(ok: pd.DataFrame, optimizer: str) -> None:
         if src in sub.columns:
             sub[dst] = np.sqrt(np.maximum(pd.to_numeric(sub[src], errors="coerce"), 0.0))
 
-    # Attach mean 1-sigma GRUAN measurement uncertainty for fixed/bias variants
     fixed_variants = {"fixed_uc", "fixed_uc_ucor", "fixed_uc_ucor_bias_uc_cor"}
-    for site in SITES:
+    for site in sites:
         pkl_path = PREPROC_PATHS.get(site)
         if pkl_path is None or not pkl_path.exists():
             continue
@@ -244,18 +244,31 @@ def step5_sigma(ok: pd.DataFrame, optimizer: str) -> None:
         print("No sigma2.* columns found in params_json.")
         return
 
-    sub["variable"] = pd.Categorical(sub["variable"], VARIABLES, ordered=True)
+    sub["variable"] = pd.Categorical(sub["variable"], list(VARIABLES), ordered=True)
     tbl = sub.groupby(["variable", "model", "variant"], observed=False)[cols].mean().round(6)
     print(tbl)
 
 
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Assess 3.2 SSM fit summaries.")
+    parser.add_argument("--sites", nargs="+", default=list(SITES), choices=list(SITES))
+    parser.add_argument("--run-id", default=None, help="Run ID under runs/<run_id>/fits.")
+    parser.add_argument("--optimizer", default=None, help="Override optimizer selection.")
+    parser.add_argument("--no-plots", action="store_true")
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    layout = RunLayout(run_id=args.run_id) if args.run_id else RunLayout()
+    raw_df = load_summaries(layout.fits_dir, sites=args.sites)
+    ok_df = step1_integrity(raw_df)
+    opt = step2_optimizer(ok_df, selected_optimizer=args.optimizer)
+    step3_model_family(ok_df, opt)
+    step4_uncertainty(ok_df, opt, show_plots=not args.no_plots)
+    step5_sigma(ok_df, opt, sites=args.sites)
+    return 0
+
+
 if __name__ == "__main__":
-    raw_df = load_summaries()
-    ok_df = step1_integrity(raw_df) if RUN_STEP1_INTEGRITY else raw_df
-    opt = step2_optimizer(ok_df) if RUN_STEP2_OPTIMIZER else (SELECTED_OPTIMIZER or "powell")
-    if RUN_STEP3_MODEL_FAMILY:
-        step3_model_family(ok_df, opt)
-    if RUN_STEP4_UNCERTAINTY:
-        step4_uncertainty(ok_df, opt)
-    if RUN_STEP5_SIGMA:
-        step5_sigma(ok_df, opt)
+    raise SystemExit(main())

@@ -1,17 +1,20 @@
+"""Fit SSM variants and store Parquet summaries, smoothed states, and simulation draws."""
+
 from __future__ import annotations
 
 import argparse
 import gc
+import hashlib
 import json
 from pathlib import Path
 import time
 from typing import Any
 
-import gruanpy as gp
 import numpy as np
 import pandas as pd
 from tqdm import tqdm
 
+import gruanpy as gp
 from gruanpy.ssm.detllt import DeterministicLevelLLT
 from gruanpy.ssm.lll import UnivariateLLL
 from gruanpy.ssm.llt import UnivariateLLT
@@ -21,30 +24,28 @@ from gruanpy.ssm.meas_bias import (
     FixedMeasBiasLLT,
 )
 from gruanpy.ssm.meas_unc import FixedMeasDetLLT, FixedMeasLLL, FixedMeasLLT
+from config import OPTIMIZERS, PREPROC_PATHS, RunLayout, SITES, VARIABLES
 
-PATHS: dict[str, Path] = {
-    "HKO": Path(r"apps\pblh_unc_v1\pkls\gdp_2024_HKO_preprocessed.pkl"),
-    "LAU": Path(r"apps\pblh_unc_v1\pkls\gdp_2024_LAU_preprocessed.pkl"),
-    "LIN": Path(r"apps\pblh_unc_v1\pkls\gdp_2024_LIN_preprocessed.pkl"),
-}
-
-OUT_ROOT = Path(r"apps\pblh_unc_v1\outputs\3.2_ssm_fit_sim")
-
-# (family_name, base_mle_cls, fixed_uc_cls, fixed_uc_bias_cls)
 MODEL_FAMILIES = [
     ("LLL", UnivariateLLL, FixedMeasLLL, FixedMeasBiasLLL),
     ("LLT", UnivariateLLT, FixedMeasLLT, FixedMeasBiasLLT),
     ("DetLLT", DeterministicLevelLLT, FixedMeasDetLLT, FixedMeasBiasDetLLT),
 ]
 
-VARS_TO_FIT = ["alt", "theta_v", "rh", "wzon", "wmeri"]
-OPTIMIZERS = ["powell", "lbfgs", "nm"]
 N_SIM = 100
 SIM_SEED: int | None = 42
 MAXITER_MLE = 500
 MAXITER_FIXED = 200
 SAVE_SIM_DRAWS = True
 SIM_DTYPE = np.float32
+
+
+def _derive_seed(base_seed: int | None, *parts: object) -> int | None:
+    if base_seed is None:
+        return None
+    payload = f"{base_seed}|" + "|".join(str(p) for p in parts)
+    digest = hashlib.blake2b(payload.encode("utf-8"), digest_size=4).hexdigest()
+    return int(digest, 16)
 
 
 def _json_safe_params(results: Any) -> str:
@@ -209,7 +210,7 @@ def _write_parquet(df: pd.DataFrame, path: Path) -> None:
 def run_site(
     site: str,
     path: Path,
-    out_root: Path = OUT_ROOT,
+    fits_root: Path,
     sites_to_skip_existing: bool = True,
     max_profiles: int | None = None,
     pids: set[str] | None = None,
@@ -223,7 +224,7 @@ def run_site(
         print(f"[{site}] Missing input pickle: {path}")
         return
 
-    site_out = out_root / site
+    site_out = fits_root / site
     summaries_path = site_out / "fit_summaries.parquet"
     states_path = site_out / "smoothed_states.parquet"
     sim_dir = site_out / "sim_states"
@@ -232,8 +233,8 @@ def run_site(
         print(f"[{site}] Already complete, skipping.")
         return
 
-    active_vars = vars_to_fit if vars_to_fit is not None else VARS_TO_FIT
-    active_opts = optimizers if optimizers is not None else OPTIMIZERS
+    active_vars = vars_to_fit if vars_to_fit is not None else list(VARIABLES)
+    active_opts = optimizers if optimizers is not None else list(OPTIMIZERS)
 
     dataset = gp.read_pkl(path)
     items = list(dataset.items())
@@ -320,8 +321,11 @@ def run_site(
                             sim_error = None
                             if save_sim_draws:
                                 try:
+                                    fit_seed = _derive_seed(
+                                        sim_seed, site, pid, var, fam_name, variant, opt
+                                    )
                                     sim_draws = _simulate_states(
-                                        ssm, n_sim=n_sim, seed=sim_seed
+                                        ssm, n_sim=n_sim, seed=fit_seed
                                     )
                                     sim_file = sim_dir / f"{pid}_{var}_{fam_name}_{variant}_{opt}.npz"
                                     sim_file.parent.mkdir(parents=True, exist_ok=True)
@@ -384,81 +388,33 @@ def run_site(
     gc.collect()
 
 
-def parse_args() -> argparse.Namespace:
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Fit SSM variants and store Parquet summaries/states + simulation-smoother draws."
     )
-    parser.add_argument(
-        "--sites",
-        nargs="+",
-        default=["HKO", "LAU", "LIN"],
-        choices=list(PATHS.keys()),
-        help="Sites to process.",
-    )
-    parser.add_argument(
-        "--vars",
-        nargs="+",
-        default=VARS_TO_FIT,
-        help="Variables to fit.",
-    )
-    parser.add_argument(
-        "--optimizers",
-        nargs="+",
-        default=OPTIMIZERS,
-        help="Optimizers to run.",
-    )
-    parser.add_argument(
-        "--max-profiles",
-        type=int,
-        default=10,
-        help="Limit number of profiles per site (for smoke testing).",
-    )
-    parser.add_argument(
-        "--pids",
-        nargs="+",
-        default=None,
-        help="Explicit profile IDs to run.",
-    )
-    parser.add_argument(
-        "--n-sim",
-        type=int,
-        default=N_SIM,
-        help="Number of simulation-smoother draws per fit.",
-    )
-    parser.add_argument(
-        "--sim-seed",
-        type=int,
-        default=SIM_SEED,
-        help="Seed for simulation smoother.",
-    )
-    parser.add_argument(
-        "--no-sim",
-        action="store_true",
-        help="Skip saving simulation-smoother .npz draws.",
-    )
-    parser.add_argument(
-        "--out-root",
-        type=Path,
-        default=Path(r"apps\pblh_unc_v1\outputs\3.2_ten_test"),
-        help="Root directory for outputs.",
-    )
-    parser.add_argument(
-        "--no-skip",
-        action="store_true",
-        help="Overwrite existing site Parquet outputs instead of skipping.",
-    )
-    return parser.parse_args()
+    parser.add_argument("--sites", nargs="+", default=list(SITES), choices=list(SITES))
+    parser.add_argument("--vars", nargs="+", default=list(VARIABLES))
+    parser.add_argument("--optimizers", nargs="+", default=list(OPTIMIZERS))
+    parser.add_argument("--max-profiles", type=int, default=10)
+    parser.add_argument("--pids", nargs="+", default=None)
+    parser.add_argument("--n-sim", type=int, default=N_SIM)
+    parser.add_argument("--sim-seed", type=int, default=SIM_SEED)
+    parser.add_argument("--no-sim", action="store_true")
+    parser.add_argument("--run-id", default=None, help="Run ID under runs/<run_id>/fits.")
+    parser.add_argument("--no-skip", action="store_true")
+    return parser.parse_args(argv)
 
 
-if __name__ == "__main__":
-    args = parse_args()
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
     pid_filter = set(args.pids) if args.pids else None
+    layout = RunLayout(run_id=args.run_id) if args.run_id else RunLayout()
 
     for site_key in args.sites:
         run_site(
             site=site_key,
-            path=PATHS[site_key],
-            out_root=args.out_root,
+            path=PREPROC_PATHS[site_key],
+            fits_root=layout.fits_dir,
             sites_to_skip_existing=not args.no_skip,
             max_profiles=args.max_profiles,
             pids=pid_filter,
@@ -468,3 +424,8 @@ if __name__ == "__main__":
             sim_seed=args.sim_seed,
             save_sim_draws=not args.no_sim,
         )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

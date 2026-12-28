@@ -1,35 +1,35 @@
+"""Example SSM fitting and smoothing diagnostics across MLE, fixed-uncertainty, and bias variants."""
+
+from __future__ import annotations
+
+import argparse
 from pathlib import Path
-import gruanpy as gp
+
 import numpy as np
 from tqdm import tqdm
 
+import gruanpy as gp
+from gruanpy.ssm.detllt import DeterministicLevelLLT
 from gruanpy.ssm.lll import UnivariateLLL
 from gruanpy.ssm.llt import UnivariateLLT
-from gruanpy.ssm.detllt import DeterministicLevelLLT
-from gruanpy.ssm.meas_unc import FixedMeasLLL, FixedMeasLLT, FixedMeasDetLLT
 from gruanpy.ssm.meas_bias import (
+    FixedMeasBiasDetLLT,
     FixedMeasBiasLLL,
     FixedMeasBiasLLT,
-    FixedMeasBiasDetLLT,
 )
+from gruanpy.ssm.meas_unc import FixedMeasDetLLT, FixedMeasLLL, FixedMeasLLT
 from apps.pblh_unc_v1.ssm_fit_report_utils import VAR_TO_UNITS, report_smoothing_goodness
+from config import PREPROC_PATHS, RunLayout, SITES, VARIABLES
 
-PATHS = {
-    "HKO": Path(r"apps\pblh_unc_v1\pkls\gdp_2024_HKO_preprocessed.pkl"),
-    "LAU": Path(r"apps\pblh_unc_v1\pkls\gdp_2024_LAU_preprocessed.pkl"),
-    "LIN": Path(r"apps\pblh_unc_v1\pkls\gdp_2024_LIN_preprocessed.pkl"),
-}
-
-REPORT_ROOT = Path(r"apps\pblh_unc_v1\reports\3.1_ssm_fit")
-
-# (base_mle_cls, fixed_uc_cls, fixed_uc_bias_cls)
 MODEL_FAMILIES = [
     (UnivariateLLL, FixedMeasLLL, FixedMeasBiasLLL),
     (UnivariateLLT, FixedMeasLLT, FixedMeasBiasLLT),
     (DeterministicLevelLLT, FixedMeasDetLLT, FixedMeasBiasDetLLT),
 ]
 
-ZOOM=(60, 200)
+ZOOM = (60, 200)
+
+
 def _build_report_path(
     root: Path,
     pid: str,
@@ -41,41 +41,62 @@ def _build_report_path(
     return root / var / f"3.1_ssm_fit_{pid}_{var}_{model_name}_{opt}_{tag}.pdf"
 
 
-if __name__ == "__main__":
-    dataset = gp.read_pkl(PATHS["HKO"])
+def run_examples(
+    site: str = "HKO",
+    run_id: str | None = None,
+    vars_to_fit: list[str] | None = None,
+    optimizers: list[str] | None = None,
+    gruan_unc_coefs: list[float] | None = None,
+    profile_slice: tuple[int, int] = (1, 2),
+    plot: bool = False,
+) -> None:
+    pkl_path = PREPROC_PATHS[site]
+    if not pkl_path.exists():
+        raise FileNotFoundError(f"Preprocessed pickle not found for {site}: {pkl_path}")
 
-    opts = ["powell"]
-    vars_to_fit = ["alt", "wzon", "rh", "wmeri", "theta_v"]
-    gruan_unc_coefs = [1.0]  # e.g., [0.1, 1.0, 10.0]
+    layout = RunLayout(run_id=run_id) if run_id else RunLayout()
+    report_root = layout.report_dir("3.1_ssm_fit")
 
-    for pid, gdp in list(dataset.items())[1:2]:
+    active_vars = vars_to_fit if vars_to_fit is not None else list(VARIABLES)
+    active_opts = optimizers if optimizers is not None else ["powell"]
+    coefs = gruanpy_unc_coefs = gruan_unc_coefs if gruan_unc_coefs is not None else [1.0]
+
+    dataset = gp.read_pkl(pkl_path)
+    start, stop = profile_slice
+    selected_items = list(dataset.items())[start:stop]
+
+    for pid, gdp in selected_items:
         data = gdp.data
         time_vals = data["time"] if "time" in data.columns else None
 
-        for var in tqdm(vars_to_fit, desc=f"PID {pid}"):
+        for var in tqdm(active_vars, desc=f"{site} PID {pid}"):
             if var not in VAR_TO_UNITS:
                 raise KeyError(f"Variable '{var}' missing from VAR_TO_UNITS")
+            if var not in data.columns:
+                continue
 
-            obs = data[var].to_numpy(dtype=float)
-
-            # Expanded (2-sigma) uncertainties -> 1-sigma equivalents
-            uc_2sigma = data[f"{var}_uc"].to_numpy(dtype=float)
+            obs = pd_to_float_array(data[var])
+            uc_2sigma = (
+                pd_to_float_array(data[f"{var}_uc"])
+                if f"{var}_uc" in data.columns
+                else np.full_like(obs, np.nan)
+            )
             ucor_2sigma = (
-                data[f"{var}_uc_ucor"].to_numpy(dtype=float)
+                pd_to_float_array(data[f"{var}_uc_ucor"])
                 if f"{var}_uc_ucor" in data.columns
                 else uc_2sigma.copy()
             )
             uc_equals_ucor = bool(np.allclose(uc_2sigma, ucor_2sigma, equal_nan=True))
 
             cor_2sigma = (
-                data[f"{var}_uc_cor"].to_numpy(dtype=float)
+                pd_to_float_array(data[f"{var}_uc_cor"])
                 if f"{var}_uc_cor" in data.columns
                 else np.zeros_like(obs, dtype=float)
             )
             bias_magnitude = 0.5 * cor_2sigma
             has_nonzero_bias = bool(np.any(np.isfinite(bias_magnitude) & (bias_magnitude > 0)))
 
-            for opt in opts:
+            for opt in active_opts:
                 for base_cls, fixed_cls, bias_cls in MODEL_FAMILIES:
                     # 1. No prior info on measurement uncertainty (MLE)
                     ssm_mle = base_cls(obs)
@@ -88,16 +109,16 @@ if __name__ == "__main__":
                         ssm_class=base_cls,
                         measurement_unc=uc_2sigma,
                         path=_build_report_path(
-                            REPORT_ROOT, pid, var, mle_model_name, opt, "mle"
+                            report_root, str(pid), var, mle_model_name, opt, "mle"
                         ),
-                        plot=False,
+                        plot=plot,
                         zoom=(80, 100),
                         var=var,
                         use_sigma2=False,
                         time_vals=time_vals,
                     )
 
-                    for coef in gruan_unc_coefs:
+                    for coef in coefs:
                         coef_suffix = "" if coef == 1.0 else f"_{coef}"
 
                         # 2a. Fixed total measurement uncertainty (_uc), no bias
@@ -105,9 +126,7 @@ if __name__ == "__main__":
                         meas_sigma2_total = (0.5 * meas_unc_total) ** 2
 
                         ssm_fixed_uc = fixed_cls(obs, meas_sigma2_total)
-                        results_fixed_uc = ssm_fixed_uc.fit(
-                            maxiter=200, method=opt, disp=True
-                        )
+                        results_fixed_uc = ssm_fixed_uc.fit(maxiter=200, method=opt, disp=True)
                         fixed_uc_name = ssm_fixed_uc.__class__.__name__
 
                         report_smoothing_goodness(
@@ -116,14 +135,14 @@ if __name__ == "__main__":
                             ssm_class=fixed_cls,
                             measurement_unc=meas_unc_total,
                             path=_build_report_path(
-                                REPORT_ROOT,
-                                pid,
+                                report_root,
+                                str(pid),
                                 var,
                                 fixed_uc_name,
                                 opt,
                                 f"fixed_uc{coef_suffix}",
                             ),
-                            plot=False,
+                            plot=plot,
                             zoom=ZOOM,
                             var=var,
                             use_sigma2=True,
@@ -131,7 +150,6 @@ if __name__ == "__main__":
                         )
 
                         # 2b. Fixed uncorrelated measurement uncertainty (_uc_ucor), no bias
-                        # Skipped when _uc == _uc_ucor (e.g. wind components) to avoid duplicate runs
                         if not uc_equals_ucor:
                             meas_unc_ucor = ucor_2sigma * coef
                             meas_sigma2_ucor = (0.5 * meas_unc_ucor) ** 2
@@ -148,14 +166,14 @@ if __name__ == "__main__":
                                 ssm_class=fixed_cls,
                                 measurement_unc=meas_unc_ucor,
                                 path=_build_report_path(
-                                    REPORT_ROOT,
-                                    pid,
+                                    report_root,
+                                    str(pid),
                                     var,
                                     fixed_ucor_name,
                                     opt,
                                     f"fixed_uc_ucor{coef_suffix}",
                                 ),
-                                plot=False,
+                                plot=plot,
                                 zoom=ZOOM,
                                 var=var,
                                 use_sigma2=True,
@@ -165,14 +183,12 @@ if __name__ == "__main__":
                             meas_unc_ucor = meas_unc_total
                             meas_sigma2_ucor = meas_sigma2_total
 
-                        # 3. Fixed uncorrelated measurement uncertainty (_uc_ucor) + bias amplitude (_uc_cor)
+                        # 3. Fixed uncorrelated uncertainty + bias amplitude
                         if has_nonzero_bias:
                             ssm_bias = bias_cls(
                                 obs, meas_sigma2_ucor, bias_magnitude=bias_magnitude
                             )
-                            results_bias = ssm_bias.fit(
-                                maxiter=200, method=opt, disp=True
-                            )
+                            results_bias = ssm_bias.fit(maxiter=200, method=opt, disp=True)
                             bias_model_name = ssm_bias.__class__.__name__
 
                             report_smoothing_goodness(
@@ -181,14 +197,14 @@ if __name__ == "__main__":
                                 ssm_class=bias_cls,
                                 measurement_unc=meas_unc_ucor,
                                 path=_build_report_path(
-                                    REPORT_ROOT,
-                                    pid,
+                                    report_root,
+                                    str(pid),
                                     var,
                                     bias_model_name,
                                     opt,
                                     f"fixed_uc_ucor_bias_uc_cor{coef_suffix}",
                                 ),
-                                plot=False,
+                                plot=plot,
                                 zoom=ZOOM,
                                 var=var,
                                 model_kwargs={"bias_magnitude": bias_magnitude},
@@ -196,3 +212,38 @@ if __name__ == "__main__":
                                 bias_scale=bias_magnitude,
                                 time_vals=time_vals,
                             )
+
+
+def pd_to_float_array(series) -> np.ndarray:
+    return np.asarray(series, dtype=float)
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Run 3.1 SSM fit examples.")
+    parser.add_argument("--site", default="HKO", choices=SITES)
+    parser.add_argument("--run-id", default=None)
+    parser.add_argument("--vars", nargs="+", default=list(VARIABLES))
+    parser.add_argument("--optimizers", nargs="+", default=["powell"])
+    parser.add_argument("--coefs", nargs="+", type=float, default=[1.0])
+    parser.add_argument("--start", type=int, default=1)
+    parser.add_argument("--stop", type=int, default=2)
+    parser.add_argument("--plot", action="store_true")
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    run_examples(
+        site=args.site,
+        run_id=args.run_id,
+        vars_to_fit=args.vars,
+        optimizers=args.optimizers,
+        gruan_unc_coefs=args.coefs,
+        profile_slice=(args.start, args.stop),
+        plot=args.plot,
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,40 +1,33 @@
-"""
-Preprocess GRUAN-style profile datasets (GDPs) after QC flagging:
-- Load raw site pickles and exclude PIDs listed in `1.3_flagged_pids.txt`
+"""Preprocess GRUAN-style profile datasets (GDPs) after QC flagging.
+
+- Load raw site pickles from cache/raw_pickles/ and exclude flagged PIDs
 - Convert `wvmr_mass` and its uncertainty components from ppm to pure number (1e-6)
-- For each variable (excluding `time`):
-  - keep `<var>` (preserving variable NaN gaps) and uncorrelated uncertainty (`<var>_uc_ucor`)
-  - combine correlated uncertainty terms (`_scor`, `_tcor`) into `<var>_uc_cor` via RSS
-  - recompute total uncertainty `<var>_uc` via RSS
-- Interpolate missing (`NaN`) values in uncertainty columns while keeping variable gaps
-- Compute `theta_v` and propagate `temp`, `press`, and `wvmr_mass` uncertainties into:
-    `theta_v_uc_ucor`, `theta_v_uc_cor`, and `theta_v_uc` (also interpolating any gaps)
-- Save one preprocessed pickle per site
+- Combine correlated uncertainty terms (`_scor`, `_tcor`) into `<var>_uc_cor` via RSS
+- Recompute total uncertainty `<var>_uc` via RSS and interpolate uncertainty gaps
+- Compute `theta_v` using `gruanpy.physics.constants.Poisson_exponent` and propagate
+  `temp`, `press`, and `wvmr_mass` uncertainties
+- Save one preprocessed pickle per site into cache/preprocessed/
 """
 
-from pathlib import Path
+from __future__ import annotations
+
+import argparse
 import pickle
-import gruanpy as gp
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 
-PATHS = {
-    "HKO": Path(r"apps\pblh_unc_v1\pkls\gdp_2024_HKO-RS-01.pkl"),
-    "LAU": Path(r"apps\pblh_unc_v1\pkls\gdp_2024_LAU-RS-02.pkl"),
-    "LIN": Path(r"apps\pblh_unc_v1\pkls\gdp_2024_LIN-RS-01.pkl"),
-}
-
-FLAGGED_PIDS_PATH = Path(r"apps\pblh_unc_v1\1.3_flagged_pids.txt")
-OUTPUT_DIR = Path(r"apps\pblh_unc_v1\pkls")
+import gruanpy as gp
+from gruanpy.physics.constants import Poisson_exponent, p0 as DEFAULT_P0_HPA
+from config import FLAGGED_PIDS_PATH, PREPROC_PKL_DIR, RAW_PKL_PATHS, SITES
 
 # Unit conversion & thermodynamic constants
 PPM_TO_PURE = 1e-6
-P0_HPA = 1000.0
-KAPPA = 0.2854
 VIRT_TEMP_COEFF = 0.61
 
 # Base variables (excluding `time`) and their uncertainty columns
-VARIABLE_SPECS = {
+VARIABLE_SPECS: dict[str, dict[str, object]] = {
     "alt": {
         "ucor": "alt_gph_uc_ucor",
         "cor": ["alt_gph_uc_tcor"],
@@ -92,13 +85,15 @@ def load_flagged_pids(path: Path = FLAGGED_PIDS_PATH) -> set[str]:
 
 
 def load_filtered_sites(
-    paths: dict[str, Path] = PATHS,
+    paths: dict[str, Path] = RAW_PKL_PATHS,
     excluded_pids: set[str] | None = None,
 ) -> dict[str, dict]:
     """Load site GDP dictionaries and exclude any PID present in `excluded_pids`."""
     excluded = excluded_pids if excluded_pids is not None else set()
     filtered: dict[str, dict] = {}
     for site, path in paths.items():
+        if not path.exists():
+            continue
         raw_ds = gp.read_pkl(path)
         filtered[site] = {
             pid: gdp for pid, gdp in raw_ds.items() if str(pid) not in excluded
@@ -120,7 +115,7 @@ def rss(components: list[np.ndarray]) -> np.ndarray:
 
 
 def interpolate_series(arr: np.ndarray, method: str = "linear") -> np.ndarray:
-    """Interpolate missing values (`NaN`) in a 1D array across both interior and edge gaps."""
+    """Interpolate missing values (`NaN`) in a 1D array across interior and edge gaps."""
     s = pd.Series(np.asarray(arr, dtype=float))
     if not s.isna().any():
         return s.to_numpy(dtype=float)
@@ -154,14 +149,7 @@ def _get_numeric_col(
 
 
 def process_variable_uncertainties(df: pd.DataFrame) -> pd.DataFrame:
-    """
-    For each configured variable (excluding `time`):
-    - apply unit scaling (e.g., ppm -> pure number for `wvmr_mass`)
-    - keep `<var>` (preserving NaNs) and uncorrelated uncertainty `<var>_uc_ucor`
-    - combine correlated uncertainty columns (`_scor`, `_tcor`) into `<var>_uc_cor` via RSS
-    - recompute total uncertainty `<var>_uc` via RSS
-    - interpolate missing values in uncertainty columns
-    """
+    """Consolidate correlated/total uncertainties and interpolate uncertainty gaps."""
     n = len(df)
     out = pd.DataFrame(index=df.index)
 
@@ -173,14 +161,16 @@ def process_variable_uncertainties(df: pd.DataFrame) -> pd.DataFrame:
             continue
 
         scale = float(spec.get("scale", 1.0))
-
-        # Keep variable gaps intact
         out[var] = _get_numeric_col(df, var, n, scale=scale, default_zeros=False)
 
-        ucor_arr = _get_numeric_col(df, spec.get("ucor"), n, scale=scale, default_zeros=True)
+        ucor_col = spec.get("ucor")
+        ucor_arr = _get_numeric_col(
+            df, str(ucor_col) if ucor_col else None, n, scale=scale, default_zeros=True
+        )
         out[f"{var}_uc_ucor"] = interpolate_series(ucor_arr)
 
-        cor_cols = [c for c in spec.get("cor", []) if c in df.columns]
+        cor_spec = list(spec.get("cor", []))  # type: ignore[arg-type]
+        cor_cols = [c for c in cor_spec if c in df.columns]
         cor_arr = (
             rss([
                 _get_numeric_col(df, c, n, scale=scale, default_zeros=True)
@@ -191,23 +181,21 @@ def process_variable_uncertainties(df: pd.DataFrame) -> pd.DataFrame:
         )
         out[f"{var}_uc_cor"] = interpolate_series(cor_arr)
 
-        uc_col = spec.get("uc", f"{var}_uc")
-        out[uc_col] = interpolate_series(rss([out[f"{var}_uc_ucor"].to_numpy(), out[f"{var}_uc_cor"].to_numpy()]))
+        uc_col = str(spec.get("uc", f"{var}_uc"))
+        out[uc_col] = interpolate_series(
+            rss([out[f"{var}_uc_ucor"].to_numpy(), out[f"{var}_uc_cor"].to_numpy()])
+        )
 
     return out
 
 
 def compute_theta_v_with_uncertainties(
     df: pd.DataFrame,
-    p0: float = P0_HPA,
-    kappa: float = KAPPA,
+    p0: float = DEFAULT_P0_HPA,
+    kappa: float = Poisson_exponent,
     virt_coeff: float = VIRT_TEMP_COEFF,
 ) -> pd.DataFrame:
-    """
-    Compute `theta_v` (preserving gaps where `T`, `p`, or `r` are missing) and propagate
-    `temp`, `press`, and `wvmr_mass` uncertainties into `theta_v_uc_ucor`, `theta_v_uc_cor`,
-    and `theta_v_uc` (interpolating any gaps in the resulting uncertainties).
-    """
+    """Compute `theta_v` and propagate `temp`, `press`, and `wvmr_mass` uncertainties."""
     required = {"temp", "press", "wvmr_mass"}
     if not required.issubset(df.columns):
         return df
@@ -217,38 +205,24 @@ def compute_theta_v_with_uncertainties(
     p = _get_numeric_col(df, "press", n, scale=1.0, default_zeros=False)
     r = _get_numeric_col(df, "wvmr_mass", n, scale=1.0, default_zeros=False)
 
-    T_ucor = interpolate_series(_get_numeric_col(df, "temp_uc_ucor", n, scale=1.0, default_zeros=True))
-    p_ucor = interpolate_series(_get_numeric_col(df, "press_uc_ucor", n, scale=1.0, default_zeros=True))
-    r_ucor = interpolate_series(_get_numeric_col(df, "wvmr_mass_uc_ucor", n, scale=1.0, default_zeros=True))
+    T_ucor = interpolate_series(_get_numeric_col(df, "temp_uc_ucor", n, default_zeros=True))
+    p_ucor = interpolate_series(_get_numeric_col(df, "press_uc_ucor", n, default_zeros=True))
+    r_ucor = interpolate_series(_get_numeric_col(df, "wvmr_mass_uc_ucor", n, default_zeros=True))
 
-    T_cor = interpolate_series(_get_numeric_col(df, "temp_uc_cor", n, scale=1.0, default_zeros=True))
-    p_cor = interpolate_series(_get_numeric_col(df, "press_uc_cor", n, scale=1.0, default_zeros=True))
-    r_cor = interpolate_series(_get_numeric_col(df, "wvmr_mass_uc_cor", n, scale=1.0, default_zeros=True))
+    T_cor = interpolate_series(_get_numeric_col(df, "temp_uc_cor", n, default_zeros=True))
+    p_cor = interpolate_series(_get_numeric_col(df, "press_uc_cor", n, default_zeros=True))
+    r_cor = interpolate_series(_get_numeric_col(df, "wvmr_mass_uc_cor", n, default_zeros=True))
 
     exner_factor = (p0 / p) ** kappa
     moist_factor = 1.0 + virt_coeff * r
 
     theta_v = T * exner_factor * moist_factor
-
-    # Partial derivatives of theta_v with respect to T, p, and r
     dtheta_dT = exner_factor * moist_factor
     dtheta_dp = -kappa * T * exner_factor * (moist_factor / p)
     dtheta_dr = virt_coeff * T * exner_factor
 
-    theta_v_ucor = interpolate_series(
-        rss([
-            dtheta_dT * T_ucor,
-            dtheta_dp * p_ucor,
-            dtheta_dr * r_ucor,
-        ])
-    )
-    theta_v_cor = interpolate_series(
-        rss([
-            dtheta_dT * T_cor,
-            dtheta_dp * p_cor,
-            dtheta_dr * r_cor,
-        ])
-    )
+    theta_v_ucor = interpolate_series(rss([dtheta_dT * T_ucor, dtheta_dp * p_ucor, dtheta_dr * r_ucor]))
+    theta_v_cor = interpolate_series(rss([dtheta_dT * T_cor, dtheta_dp * p_cor, dtheta_dr * r_cor]))
     theta_v_uc = interpolate_series(rss([theta_v_ucor, theta_v_cor]))
 
     out = df.copy()
@@ -269,7 +243,7 @@ def preprocess_site(dataset: dict) -> dict:
 
 def save_preprocessed_pickles(
     sites: dict[str, dict],
-    output_dir: Path = OUTPUT_DIR,
+    output_dir: Path = PREPROC_PKL_DIR,
     suffix: str = "_preprocessed.pkl",
 ) -> dict[str, Path]:
     """Save one preprocessed pickle per site and return {site: path}."""
@@ -283,14 +257,29 @@ def save_preprocessed_pickles(
     return saved
 
 
-if __name__ == "__main__":
-    flagged_pids = load_flagged_pids(FLAGGED_PIDS_PATH)
-    sites = load_filtered_sites(PATHS, excluded_pids=flagged_pids)
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Preprocess raw GRUAN GDP pickles.")
+    parser.add_argument("--sites", nargs="+", default=SITES, choices=SITES)
+    parser.add_argument("--flagged-pids", type=Path, default=FLAGGED_PIDS_PATH)
+    parser.add_argument("--output-dir", type=Path, default=PREPROC_PKL_DIR)
+    return parser.parse_args(argv)
 
-    for site, dataset in sites.items():
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    flagged_pids = load_flagged_pids(args.flagged_pids)
+    selected_paths = {site: RAW_PKL_PATHS[site] for site in args.sites}
+    sites = load_filtered_sites(selected_paths, excluded_pids=flagged_pids)
+
+    for dataset in sites.values():
         preprocess_site(dataset)
 
-    saved_paths = save_preprocessed_pickles(sites, output_dir=OUTPUT_DIR)
+    saved_paths = save_preprocessed_pickles(sites, output_dir=args.output_dir)
     print(f"Excluded {len(flagged_pids)} flagged PIDs.")
     for site, out_path in saved_paths.items():
         print(f"  {site}: {len(sites[site])} profiles -> {out_path}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

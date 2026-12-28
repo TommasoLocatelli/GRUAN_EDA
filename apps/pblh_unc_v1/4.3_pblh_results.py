@@ -1,5 +1,8 @@
+"""Aggregate PBLH ensemble distributions (mean, median, binned mode) across sites and runs."""
+
 from __future__ import annotations
 
+import argparse
 from pathlib import Path
 
 import matplotlib.pyplot as plt
@@ -7,22 +10,9 @@ import numpy as np
 import pandas as pd
 import seaborn as sns
 
-PBLH_ROOT = Path(r"apps\pblh_unc_v1\outputs\4.2_pblh_methods")
-OUT_ROOT = Path(r"apps\pblh_unc_v1\outputs\4.3_pblh_ensemble_agg")
+from config import PBLH_METHODS, RunLayout, SITES
 
-SITES = ["HKO", "LAU", "LIN"]
-PBLH_METHODS = ["pblh_pm", "pblh_theta", "pblh_rh", "pblh_Ri"]
-
-# Optional filters (None -> keep all present in parquet)
-OPTIMIZERS: list[str] | None = None  # e.g. ["powell"]
-MODEL_FAMILIES: list[str] | None = None  # e.g. ["LLT"]
-VARIANTS: list[str] | None = None  # e.g. ["fixed_uc"]
-
-# Bin width (meters) for estimating the mode of continuous PBLH draws
 MODE_BIN_WIDTH_M = 50.0
-
-SAVE_TABLES = True
-SHOW_PLOTS = True
 
 
 def _binned_mode(values: np.ndarray, bin_width: float = MODE_BIN_WIDTH_M) -> float:
@@ -45,8 +35,11 @@ def _binned_mode(values: np.ndarray, bin_width: float = MODE_BIN_WIDTH_M) -> flo
 
 
 def load_pblh_results(
-    pblh_root: Path = PBLH_ROOT,
+    pblh_root: Path,
     sites: list[str] = SITES,
+    optimizers: list[str] | None = None,
+    model_families: list[str] | None = None,
+    variants: list[str] | None = None,
 ) -> pd.DataFrame:
     frames: list[pd.DataFrame] = []
     for site in sites:
@@ -67,12 +60,12 @@ def load_pblh_results(
     if "status" in df.columns:
         df = df[df["status"] == "ok"].copy()
 
-    if OPTIMIZERS is not None and "optimizer" in df.columns:
-        df = df[df["optimizer"].isin(OPTIMIZERS)]
-    if MODEL_FAMILIES is not None and "model_family" in df.columns:
-        df = df[df["model_family"].isin(MODEL_FAMILIES)]
-    if VARIANTS is not None and "variant" in df.columns:
-        df = df[df["variant"].isin(VARIANTS)]
+    if optimizers is not None and "optimizer" in df.columns:
+        df = df[df["optimizer"].isin(optimizers)]
+    if model_families is not None and "model_family" in df.columns:
+        df = df[df["model_family"].isin(model_families)]
+    if variants is not None and "variant" in df.columns:
+        df = df[df["variant"].isin(variants)]
 
     return df.reset_index(drop=True)
 
@@ -84,17 +77,21 @@ def compute_ensemble_stats(
     """Aggregate per-(site, pid, optimizer, model_family, variant, method) sim stats."""
     sim_df = df[df["source"] == "sim"].copy()
     if sim_df.empty:
-        raise ValueError("No simulation ('source == \"sim\"') rows found.")
+        raise ValueError('No simulation ("source == \'sim\'") rows found.')
+
+    methods = [m for m in PBLH_METHODS if m in df.columns]
+    if not methods:
+        raise ValueError("No PBLH method columns found in results.")
 
     obs_df = (
-        df[df["source"] == "obs"][["site", "pid", *PBLH_METHODS]]
+        df[df["source"] == "obs"][["site", "pid", *methods]]
         .drop_duplicates(subset=["site", "pid"])
         .melt(id_vars=["site", "pid"], var_name="method", value_name="obs_pblh")
     )
 
     sm_df = (
         df[df["source"] == "smoothed"][
-            ["site", "pid", "optimizer", "model_family", "variant", *PBLH_METHODS]
+            ["site", "pid", "optimizer", "model_family", "variant", *methods]
         ]
         .melt(
             id_vars=["site", "pid", "optimizer", "model_family", "variant"],
@@ -105,7 +102,7 @@ def compute_ensemble_stats(
 
     sim_long = sim_df.melt(
         id_vars=["site", "pid", "optimizer", "model_family", "variant", "sim_idx"],
-        value_vars=PBLH_METHODS,
+        value_vars=methods,
         var_name="method",
         value_name="sim_pblh",
     )
@@ -148,15 +145,19 @@ def summarize_central_tendencies(per_pid: pd.DataFrame) -> pd.DataFrame:
         "mode_minus_median",
         "mean_minus_mode",
     ]
-    tbl = (
+    return (
         per_pid.groupby(["method", "model_family", "variant", "optimizer"], dropna=False)[cols]
         .agg(["mean", "median"])
         .round(2)
     )
-    return tbl
 
 
-def plot_central_tendency_comparison(per_pid: pd.DataFrame) -> None:
+def plot_central_tendency_comparison(
+    per_pid: pd.DataFrame,
+    bin_width: float = MODE_BIN_WIDTH_M,
+    save_path: Path | None = None,
+    show: bool = True,
+) -> None:
     melted = per_pid.melt(
         id_vars=["site", "pid", "method", "model_family", "variant", "optimizer"],
         value_vars=["ens_mean", "ens_median", "ens_mode"],
@@ -166,18 +167,12 @@ def plot_central_tendency_comparison(per_pid: pd.DataFrame) -> None:
     melted["estimator"] = melted["estimator"].map({
         "ens_mean": "Mean",
         "ens_median": "Median",
-        "ens_mode": f"Mode ({MODE_BIN_WIDTH_M:.0f}m bins)",
+        "ens_mode": f"Mode ({bin_width:.0f}m bins)",
     })
 
     fig, axes = plt.subplots(1, 2, figsize=(14, 5.5))
 
-    sns.boxplot(
-        data=melted,
-        x="method",
-        y="pblh_m",
-        hue="estimator",
-        ax=axes[0],
-    )
+    sns.boxplot(data=melted, x="method", y="pblh_m", hue="estimator", ax=axes[0])
     axes[0].set_title("Ensemble Central Tendency by PBLH Method")
     axes[0].set_ylabel("PBLH [m]")
     axes[0].grid(axis="y", alpha=0.3)
@@ -194,30 +189,60 @@ def plot_central_tendency_comparison(per_pid: pd.DataFrame) -> None:
     axes[1].set_ylabel("Difference [m]")
     axes[1].grid(axis="y", alpha=0.3)
 
-    plt.tight_layout()
-    plt.show()
+    fig.tight_layout()
+    if save_path is not None:
+        save_path.parent.mkdir(parents=True, exist_ok=True)
+        fig.savefig(save_path, dpi=150)
+    if show:
+        plt.show()
     plt.close(fig)
 
 
-def run_aggregation() -> tuple[pd.DataFrame, pd.DataFrame]:
-    raw_df = load_pblh_results()
-    per_pid = compute_ensemble_stats(raw_df, bin_width=MODE_BIN_WIDTH_M)
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Aggregate PBLH ensemble distributions.")
+    parser.add_argument("--sites", nargs="+", default=list(SITES), choices=list(SITES))
+    parser.add_argument("--run-id", default=None, help="Run ID under runs/<run_id>/.")
+    parser.add_argument("--optimizers", nargs="+", default=None)
+    parser.add_argument("--model-families", nargs="+", default=None)
+    parser.add_argument("--variants", nargs="+", default=None)
+    parser.add_argument("--bin-width", type=float, default=MODE_BIN_WIDTH_M)
+    parser.add_argument("--no-save", action="store_true")
+    parser.add_argument("--no-plots", action="store_true")
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    layout = RunLayout(run_id=args.run_id) if args.run_id else RunLayout()
+    out_dir = layout.assessments_dir / "4.3_pblh_ensemble_agg"
+
+    raw_df = load_pblh_results(
+        pblh_root=layout.pblh_dir,
+        sites=args.sites,
+        optimizers=args.optimizers,
+        model_families=args.model_families,
+        variants=args.variants,
+    )
+    per_pid = compute_ensemble_stats(raw_df, bin_width=args.bin_width)
     summary_tbl = summarize_central_tendencies(per_pid)
 
     print("\n=== ENSEMBLE MEAN / MEDIAN / MODE COMPARISON ===")
     print(summary_tbl.to_string())
 
-    if SAVE_TABLES:
-        OUT_ROOT.mkdir(parents=True, exist_ok=True)
-        per_pid.to_parquet(OUT_ROOT / "ensemble_stats_per_pid.parquet", index=False)
-        summary_tbl.to_csv(OUT_ROOT / "central_tendency_summary.csv")
-        print(f"\nSaved outputs to {OUT_ROOT}")
+    if not args.no_save:
+        out_dir.mkdir(parents=True, exist_ok=True)
+        per_pid.to_parquet(out_dir / "ensemble_stats_per_pid.parquet", index=False)
+        summary_tbl.to_csv(out_dir / "central_tendency_summary.csv")
+        print(f"\nSaved outputs to {out_dir}")
 
-    if SHOW_PLOTS:
-        plot_central_tendency_comparison(per_pid)
-
-    return per_pid, summary_tbl
+    plot_central_tendency_comparison(
+        per_pid,
+        bin_width=args.bin_width,
+        save_path=None if args.no_save else layout.report_dir("4.3_pblh_results") / "central_tendency.png",
+        show=not args.no_plots,
+    )
+    return 0
 
 
 if __name__ == "__main__":
-    run_aggregation()
+    raise SystemExit(main())

@@ -1,46 +1,34 @@
+"""Compute PBLH estimates across observations, smoothed states, and simulation draws."""
+
 from __future__ import annotations
 
+import argparse
 import gc
 from pathlib import Path
 from typing import Any
 
-import gruanpy as gp
-from gruanpy.physics.pblh import apply_pblh_methods
 import numpy as np
 import pandas as pd
 from tqdm import tqdm
 
-FIT_ROOT = Path(r"apps\pblh_unc_v1\outputs\3.2_ten_test")
-OUT_ROOT = Path(r"apps\pblh_unc_v1\outputs\4.2_pblh_methods")
-
-PREPROC_PATHS: dict[str, Path] = {
-    "HKO": Path(r"apps\pblh_unc_v1\pkls\gdp_2024_HKO_preprocessed.pkl"),
-    "LAU": Path(r"apps\pblh_unc_v1\pkls\gdp_2024_LAU_preprocessed.pkl"),
-    "LIN": Path(r"apps\pblh_unc_v1\pkls\gdp_2024_LIN_preprocessed.pkl"),
-}
-
-SITES = ["HKO", "LAU", "LIN"]
-OPTIMIZERS = ["powell", "lbfgs", "nm"]  # e.g. ["powell", "lbfgs", "nm"]
-MODEL_FAMILIES = ["LLL", "LLT", "DetLLT"]  # e.g. ["LLL", "LLT", "DetLLT"]
-VARIANTS = [
-    "mle",
-    "fixed_uc",
-    "fixed_uc_ucor",
-    "fixed_uc_ucor_bias_uc_cor",
-]
-
-VARIABLES = ["alt", "theta_v", "rh", "wzon", "wmeri"]
-PBLH_METHODS = ["pblh_pm", "pblh_theta", "pblh_rh", "pblh_Ri"]
-
-SKIP_EXISTING = True
-INCLUDE_SIMS = True
-SAVE_PICKLE_BACKUP = False
+import gruanpy as gp
+from gruanpy.physics.pblh import apply_pblh_methods
+from config import (
+    MODEL_FAMILIES,
+    OPTIMIZERS,
+    PBLH_METHODS,
+    PREPROC_PATHS,
+    RunLayout,
+    SITES,
+    VARIANTS,
+    VARIABLES,
+)
 
 
 def _extract_pblh_values(df_in: pd.DataFrame) -> dict[str, float]:
     """Apply PBLH methods on a copy and return {method_name: height_m}."""
     work = df_in.copy()
-    vals = apply_pblh_methods(work, methods=PBLH_METHODS, values=True)
+    vals = apply_pblh_methods(work, methods=list(PBLH_METHODS), values=True)
     out: dict[str, float] = {}
     for method, val in zip(PBLH_METHODS, vals):
         out[method] = float(val) if val is not None and np.isfinite(val) else np.nan
@@ -74,18 +62,18 @@ def _build_profile_df(base_df: pd.DataFrame, var_series: dict[str, np.ndarray]) 
 
 def run_site(
     site: str,
-    fit_root: Path = FIT_ROOT,
-    out_root: Path = OUT_ROOT,
-    skip_existing: bool = SKIP_EXISTING,
-    include_sims: bool = INCLUDE_SIMS,
+    fits_root: Path,
+    pblh_root: Path,
+    skip_existing: bool = True,
+    include_sims: bool = True,
+    save_pickle_backup: bool = False,
 ) -> Path | None:
     pkl_path = PREPROC_PATHS.get(site)
     if pkl_path is None or not pkl_path.exists():
         print(f"[{site}] Missing preprocessed pickle: {pkl_path}")
         return None
 
-    site_fit = fit_root / site
-    summaries_path = site_fit / "fit_summaries.parquet"
+    site_fit = fits_root / site
     states_path = site_fit / "smoothed_states.parquet"
     sim_dir = site_fit / "sim_states"
 
@@ -93,7 +81,7 @@ def run_site(
         print(f"[{site}] Missing smoothed_states.parquet: {states_path}")
         return None
 
-    site_out = out_root / site
+    site_out = pblh_root / site
     out_parquet = site_out / "pblh_results.parquet"
     if skip_existing and out_parquet.exists():
         print(f"[{site}] Already exists, skipping: {out_parquet}")
@@ -103,7 +91,6 @@ def run_site(
     states_df = pd.read_parquet(states_path)
     states_df["pid"] = states_df["pid"].astype(str)
 
-    # Filter to configured combos that actually exist in smoothed_states.parquet
     sub_all = states_df[
         states_df["optimizer"].isin(OPTIMIZERS)
         & states_df["model_family"].isin(MODEL_FAMILIES)
@@ -113,23 +100,6 @@ def run_site(
     if sub_all.empty:
         print(f"[{site}] No matching rows in smoothed_states.parquet")
         return None
-
-    # Optional lookup of sim_path from fit_summaries if present
-    sim_path_lookup: dict[tuple[str, str, str, str, str], str] = {}
-    if summaries_path.exists() and "sim_path" in pd.read_parquet(summaries_path, columns=["sim_path"]).columns:
-        sum_df = pd.read_parquet(summaries_path)
-        sum_df["pid"] = sum_df["pid"].astype(str)
-        for row in sum_df.itertuples(index=False):
-            sp = getattr(row, "sim_path", None)
-            if sp:
-                key = (
-                    str(getattr(row, "pid")),
-                    str(getattr(row, "var")),
-                    str(getattr(row, "model_family")),
-                    str(getattr(row, "variant")),
-                    str(getattr(row, "optimizer")),
-                )
-                sim_path_lookup[key] = str(sp)
 
     records: list[dict[str, Any]] = []
     pids = [str(p) for p in dict.fromkeys(sub_all["pid"]) if str(p) in dataset]
@@ -221,7 +191,7 @@ def run_site(
             if not include_sims:
                 continue
 
-            # 3. Each simulation draw (no MC aggregation)
+            # 3. Simulation draws
             sim_by_var: dict[str, np.ndarray] = {}
             for var in VARIABLES:
                 draws = _load_sim_draws(sim_dir, pid, var, fam, variant, opt)
@@ -265,7 +235,7 @@ def run_site(
     out_df = pd.DataFrame(records)
     out_df.to_parquet(out_parquet, index=False)
 
-    if SAVE_PICKLE_BACKUP:
+    if save_pickle_backup:
         out_df.to_pickle(site_out / "pblh_results.pkl")
 
     print(f"[{site}] Saved {len(out_df)} rows -> {out_parquet}")
@@ -274,10 +244,30 @@ def run_site(
     return out_parquet
 
 
-def run_all(sites: list[str] = SITES) -> None:
-    for site in sites:
-        run_site(site=site)
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Compute PBLH estimates for 3.2 SSM outputs.")
+    parser.add_argument("--sites", nargs="+", default=list(SITES), choices=list(SITES))
+    parser.add_argument("--run-id", default=None, help="Run ID under runs/<run_id>/.")
+    parser.add_argument("--no-sims", action="store_true", help="Skip Monte Carlo simulation draws.")
+    parser.add_argument("--no-skip", action="store_true", help="Overwrite existing Parquet files.")
+    parser.add_argument("--pickle-backup", action="store_true")
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    layout = RunLayout(run_id=args.run_id) if args.run_id else RunLayout()
+    for site in args.sites:
+        run_site(
+            site=site,
+            fits_root=layout.fits_dir,
+            pblh_root=layout.pblh_dir,
+            skip_existing=not args.no_skip,
+            include_sims=not args.no_sims,
+            save_pickle_backup=args.pickle_backup,
+        )
+    return 0
 
 
 if __name__ == "__main__":
-    run_all()
+    raise SystemExit(main())

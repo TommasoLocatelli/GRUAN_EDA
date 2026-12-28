@@ -1,13 +1,19 @@
+"""Diagnostic PDF reporting and leave-one-out validation utilities for GRUAN SSM fits."""
+
+from __future__ import annotations
+
 from pathlib import Path
-import numpy as np
+from typing import Any
+
 import matplotlib.pyplot as plt
 from matplotlib.backends.backend_pdf import PdfPages
+import numpy as np
+import pandas as pd
+from statsmodels.graphics.tsaplots import plot_acf
 from statsmodels.stats.diagnostic import acorr_ljungbox
 from statsmodels.stats.stattools import durbin_watson
-from statsmodels.graphics.tsaplots import plot_acf
-from gruanpy.ssm.lll import UnivariateLLL
+
 from gruanpy.ssm.llt import UnivariateLLT
-from gruanpy.ssm.detllt import DeterministicLevelLLT
 
 TEXT_SIZE = 16
 plt.rcParams.update({
@@ -19,7 +25,7 @@ plt.rcParams.update({
     "figure.titlesize": TEXT_SIZE,
 })
 
-VAR_TO_UNITS = {
+VAR_TO_UNITS: dict[str, str] = {
     "alt": "Altitude ($\\mathrm{m}$)",
     "temp": "Temperature ($\\mathrm{K}$)",
     "rh": "Relative Humidity ($\\%$)",
@@ -31,7 +37,12 @@ VAR_TO_UNITS = {
 }
 
 
-def add_text_page(pdf: PdfPages, text: str, title: str | None = None, fontsize: int = 8) -> None:
+def add_text_page(
+    pdf: PdfPages,
+    text: str,
+    title: str | None = None,
+    fontsize: int = 8,
+) -> None:
     """Append a plain monospace text page to a PdfPages report."""
     fig, ax = plt.subplots(figsize=(8.27, 11.69))  # A4 portrait
     ax.axis("off")
@@ -64,12 +75,12 @@ def add_text_page(pdf: PdfPages, text: str, title: str | None = None, fontsize: 
 
 
 def _instantiate_model(
-    model_cls,
-    endog,
-    sigma2=None,
-    model_kwargs=None,
+    model_cls: Any,
+    endog: np.ndarray,
+    sigma2: np.ndarray | float | None = None,
+    model_kwargs: dict[str, Any] | None = None,
     use_sigma2: bool = True,
-):
+) -> Any:
     """Instantiate a gruanpy SSM model with or without a fixed measurement variance."""
     kwargs = dict(model_kwargs) if model_kwargs else {}
     if not use_sigma2 or sigma2 is None:
@@ -77,7 +88,10 @@ def _instantiate_model(
     return model_cls(endog, sigma2, **kwargs)
 
 
-def _resolve_zoom_slice(zoom, n_obs: int) -> tuple[int, int] | None:
+def _resolve_zoom_slice(
+    zoom: bool | tuple[int, int] | list[int] | np.ndarray,
+    n_obs: int,
+) -> tuple[int, int] | None:
     """Return validated (xmin, xmax) inclusive indices or None if zoom is disabled."""
     if isinstance(zoom, (tuple, list, np.ndarray)) and len(zoom) == 2 and n_obs > 0:
         xmin = max(0, int(zoom[0]))
@@ -87,7 +101,7 @@ def _resolve_zoom_slice(zoom, n_obs: int) -> tuple[int, int] | None:
     return None
 
 
-def _find_trend_index(results, ssm_class) -> int | None:
+def _find_trend_index(results: Any, ssm_class: Any) -> int | None:
     """Return state index of the trend component if present, else None."""
     smoothed_state = np.asarray(results.smoothed_state, dtype=float)
     if smoothed_state.ndim < 2 or smoothed_state.shape[0] < 2:
@@ -108,14 +122,9 @@ def _find_trend_index(results, ssm_class) -> int | None:
 def compute_finite_diff_trend(
     obs: np.ndarray,
     meas_sigma: np.ndarray,
-    time_vals=None,
+    time_vals: Any = None,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """
-    Compute first-difference trend (change per step / unit time) and propagated
-    1-sigma uncertainty from observation 1-sigma uncertainties:
-        d_obs[t] = (obs[t] - obs[t-1]) / dt[t]
-        sigma_d[t] = sqrt(sigma[t]^2 + sigma[t-1]^2) / dt[t]
-    """
+    """Compute first-difference trend and propagated 1-sigma uncertainty."""
     n = len(obs)
     fd_trend = np.full(n, np.nan, dtype=np.float64)
     fd_sigma = np.full(n, np.nan, dtype=np.float64)
@@ -123,11 +132,13 @@ def compute_finite_diff_trend(
         return fd_trend, fd_sigma
 
     if time_vals is not None:
-        t_arr = np.asarray(time_vals, dtype=np.float64).ravel()
-        if np.issubdtype(np.asarray(time_vals).dtype, np.datetime64):
-            dt = np.diff(t_arr) / 1e9
-        else:
+        t_series = pd.to_datetime(time_vals, errors="coerce")
+        if t_series.notna().all():
+            t_arr = t_series.astype("int64").to_numpy(dtype=np.float64) / 1e9
             dt = np.diff(t_arr)
+        else:
+            t_arr = np.asarray(time_vals, dtype=np.float64).ravel()
+            dt = np.diff(t_arr) if t_arr.size == n else np.ones(n - 1, dtype=np.float64)
         dt = np.where(np.isfinite(dt) & (dt > 0), dt, 1.0)
     else:
         dt = np.ones(n - 1, dtype=np.float64)
@@ -140,7 +151,7 @@ def compute_finite_diff_trend(
     return fd_trend, fd_sigma
 
 
-def _find_bias_index(results) -> int | None:
+def _find_bias_index(results: Any) -> int | None:
     """Return state index of the bias component if present, else None."""
     bias_idx = getattr(results.model, "bias_index", None)
     smoothed_state = np.asarray(results.smoothed_state, dtype=float)
@@ -155,19 +166,16 @@ def _find_bias_index(results) -> int | None:
 
 
 def compute_loo_metrics(
-    obs,
-    sigma2,
-    model,
+    obs: np.ndarray | list[float],
+    sigma2: np.ndarray | float,
+    model: Any,
     step: int = 1,
-    fit_kwargs: dict | None = None,
-    model_kwargs: dict | None = None,
+    fit_kwargs: dict[str, Any] | None = None,
+    model_kwargs: dict[str, Any] | None = None,
     use_sigma2: bool = True,
     bias_scale: np.ndarray | None = None,
-) -> dict:
-    """
-    Leave-one-out validation for a GRUANPY / statsmodels state-space model.
-    Includes any scaled bias term (bias_scale * smoothed_bias_state) in predictions.
-    """
+) -> dict[str, Any]:
+    """Leave-one-out validation for a gruanpy / statsmodels state-space model."""
     if fit_kwargs is None:
         fit_kwargs = {"maxiter": 200, "method": "powell", "disp": False}
 
@@ -184,9 +192,9 @@ def compute_loo_metrics(
     elif model_kwargs and "bias_magnitude" in model_kwargs:
         scale_arr = np.asarray(model_kwargs["bias_magnitude"], dtype=np.float64).ravel()
 
-    y_true = []
-    y_pred = []
-    y_sigma = []
+    y_true: list[float] = []
+    y_pred: list[float] = []
+    y_sigma: list[float] = []
 
     for i in range(0, len(obs_arr), step):
         if not np.isfinite(obs_arr[i]):
@@ -219,7 +227,6 @@ def compute_loo_metrics(
                         pred += float(m_arr[i] * sm_state[b_idx, i])
 
             sd = float(np.sqrt(max(sigma2_arr[i], 0.0)))
-
             if np.isfinite(pred) and sd > 0 and np.isfinite(sd):
                 y_true.append(float(obs_arr[i]))
                 y_pred.append(pred)
@@ -251,19 +258,14 @@ def compute_loo_metrics(
 
     residuals = pred_arr - true_arr
     z = residuals / sd_arr
-
-    rmse = float(np.sqrt(np.mean(residuals**2)))
-    mae = float(np.mean(np.abs(residuals)))
-    bias = float(np.mean(residuals))
-    chi2_red = float(np.mean(z**2))
     r = float(np.corrcoef(true_arr, pred_arr)[0, 1]) if true_arr.size > 1 else np.nan
     r2 = float(r**2) if np.isfinite(r) else np.nan
 
     return {
-        "rmse": rmse,
-        "mae": mae,
-        "bias": bias,
-        "reduced_chi2": chi2_red,
+        "rmse": float(np.sqrt(np.mean(residuals**2))),
+        "mae": float(np.mean(np.abs(residuals))),
+        "bias": float(np.mean(residuals)),
+        "reduced_chi2": float(np.mean(z**2)),
         "z_mean": float(np.mean(z)),
         "z_std": float(np.std(z)),
         "r": r,
@@ -277,20 +279,20 @@ def compute_loo_metrics(
 
 
 def report_smoothing_goodness(
-    results,
-    observations,
-    ssm_class=UnivariateLLT,
-    measurement_unc=None,
+    results: Any,
+    observations: np.ndarray | list[float],
+    ssm_class: Any = UnivariateLLT,
+    measurement_unc: np.ndarray | float | None = None,
     path: str | Path = "test.pdf",
     plot: bool = True,
-    zoom: bool | tuple[int, int] | list[int] = False,
+    zoom: bool | tuple[int, int] | list[int] | np.ndarray = False,
     var: str = "alt",
     loo_step: int = 20,
-    model_kwargs: dict | None = None,
+    model_kwargs: dict[str, Any] | None = None,
     use_sigma2: bool | None = None,
     bias_scale: np.ndarray | None = None,
-    time_vals=None,
-) -> None:
+    time_vals: Any = None,
+) -> Path:
     """Generate a diagnostic PDF report for a fitted state-space smoother."""
     obs = np.asarray(observations, dtype=np.float64).ravel()
     params_arr = np.asarray(results.params, dtype=np.float64).ravel()
@@ -333,7 +335,6 @@ def report_smoothing_goodness(
     smoother_sigma = np.sqrt(smoother_sigma2)
     smoother_unc = 2.0 * smoother_sigma
 
-    # Optional trend component
     trend_idx = _find_trend_index(results, ssm_class)
     has_trend = trend_idx is not None and trend_idx < smoothed_state.shape[0]
     if has_trend:
@@ -345,10 +346,9 @@ def report_smoothing_goodness(
     else:
         trend_state = trend_unc = fd_trend = fd_unc = None
 
-    # Optional bias component
     bias_idx = _find_bias_index(results)
     has_bias = bias_idx is not None and bias_idx < smoothed_state.shape[0]
-    bias_summary_lines = []
+    bias_summary_lines: list[str] = []
     if has_bias:
         bias_state = smoothed_state[bias_idx]
         bias_sigma2 = np.maximum(smoothed_state_cov[bias_idx, bias_idx, :], 0.0)
@@ -372,11 +372,6 @@ def report_smoothing_goodness(
         max_abs_scaled_bias = float(np.nanmax(np.abs(scaled_bias)))
         mean_scaled_unc = float(np.nanmean(scaled_bias_unc))
 
-        print(
-            f"[Bias summary | var={var} | model={results.model.__class__.__name__}] "
-            f"delta_hat={mean_delta:+.6g}, mean(bias_scale*delta)={mean_scaled_bias:+.6g}, "
-            f"max|bias_scale*delta|={max_abs_scaled_bias:.6g}, mean(2*bias_scale*sigma_delta)={mean_scaled_unc:.6g}"
-        )
         bias_summary_lines = [
             "Bias Component Summary",
             "----------------------",
@@ -406,19 +401,15 @@ def report_smoothing_goodness(
         else "nan"
     )
 
-    aic = results.aic
-    bic = results.bic
-    hqic = results.hqic
-    llf = results.llf
-
     rmse = float(np.sqrt(np.mean(valid_resid**2))) if valid_resid.size else np.nan
     mae = float(np.mean(np.abs(valid_resid))) if valid_resid.size else np.nan
     bias = float(np.mean(valid_resid)) if valid_resid.size else np.nan
     max_abs_resid = float(np.max(np.abs(valid_resid))) if valid_resid.size else np.nan
 
-    valid_obs = obs[np.isfinite(obs) & np.isfinite(fitted_state)]
-    valid_fit = fitted_state[np.isfinite(obs) & np.isfinite(fitted_state)]
-    if valid_obs.size > 0:
+    valid_mask = np.isfinite(obs) & np.isfinite(fitted_state)
+    if valid_mask.any():
+        valid_obs = obs[valid_mask]
+        valid_fit = fitted_state[valid_mask]
         ss_res = float(np.sum((valid_obs - valid_fit) ** 2))
         ss_tot = float(np.sum((valid_obs - np.mean(valid_obs)) ** 2))
         r2 = 1.0 - ss_res / ss_tot if ss_tot > 0 else np.nan
@@ -426,10 +417,14 @@ def report_smoothing_goodness(
         r2 = np.nan
 
     dw = float(durbin_watson(valid_resid)) if valid_resid.size > 2 else np.nan
-    lb = acorr_ljungbox(valid_resid, lags=[1, 5, 10], return_df=True)
-    lb_p1 = float(lb.loc[1, "lb_pvalue"])
-    lb_p5 = float(lb.loc[5, "lb_pvalue"])
-    lb_p10 = float(lb.loc[10, "lb_pvalue"])
+    lags = [lag for lag in (1, 5, 10) if lag < valid_resid.size]
+    if lags:
+        lb = acorr_ljungbox(valid_resid, lags=lags, return_df=True)
+        lb_p1 = float(lb.loc[1, "lb_pvalue"]) if 1 in lb.index else np.nan
+        lb_p5 = float(lb.loc[5, "lb_pvalue"]) if 5 in lb.index else np.nan
+        lb_p10 = float(lb.loc[10, "lb_pvalue"]) if 10 in lb.index else np.nan
+    else:
+        lb_p1 = lb_p5 = lb_p10 = np.nan
 
     loo_metrics = compute_loo_metrics(
         obs=obs,
@@ -447,11 +442,11 @@ def report_smoothing_goodness(
         "\n\nNote:\n"
         "- State Space Model Summary residuals in diagnostic tests are one-step-ahead "
         "prediction errors. Further analysis below evaluates smoothed-state residuals.\n"
-    )
-    summary_text += (
-        "- Measurement uncertainty is fixed prior to MLE."
-        if prior_meas_unc_flag
-        else "- Measurement uncertainty is estimated via MLE."
+        + (
+            "- Measurement uncertainty is fixed prior to MLE."
+            if prior_meas_unc_flag
+            else "- Measurement uncertainty is estimated via MLE."
+        )
     )
 
     mle_text = f"""
@@ -469,11 +464,6 @@ def report_smoothing_goodness(
     Objective Function
     ------------------
     Final objective      : {fopt_str}
-
-    Interpretation
-    --------------
-    Converged=True and Warning flag=0 indicate that the optimizer
-    terminated successfully and a local optimum was found.
     """
     if bias_summary_lines:
         mle_text += "\n    " + "\n    ".join(bias_summary_lines) + "\n"
@@ -482,6 +472,7 @@ def report_smoothing_goodness(
     out_path.parent.mkdir(parents=True, exist_ok=True)
     ylabel = VAR_TO_UNITS.get(var, var)
     zoom_bounds = _resolve_zoom_slice(zoom, len(obs))
+    x = np.arange(len(obs))
 
     with PdfPages(out_path) as pdf:
         add_text_page(pdf, str(summary_text), title="State Space Model Summary")
@@ -489,8 +480,6 @@ def report_smoothing_goodness(
 
         # 1. Observations vs Smoothed / Fitted State
         fig, ax = plt.subplots(figsize=(11, 6))
-        x = np.arange(len(obs))
-
         ax.plot(x, obs, ".", color="black", alpha=0.5, label="Observations")
         if has_bias:
             ax.plot(x, smoother_state, color="tab:cyan", ls="--", lw=1.8, label="De-biased state ($\\hat{\\mu}$)")
@@ -498,16 +487,14 @@ def report_smoothing_goodness(
         else:
             ax.plot(x, smoother_state, color="tab:blue", lw=2, label="Smoothed state")
 
-        if measurement_unc_arr is not None:
-            ax.fill_between(
-                x,
-                obs - measurement_unc_arr,
-                obs + measurement_unc_arr,
-                color="gray",
-                alpha=0.2,
-                label="Observation uncertainty ($2\\sigma$)",
-            )
-
+        ax.fill_between(
+            x,
+            obs - measurement_unc_arr,
+            obs + measurement_unc_arr,
+            color="gray",
+            alpha=0.2,
+            label="Observation uncertainty ($2\\sigma$)",
+        )
         ax.fill_between(
             x,
             smoother_state - smoother_unc,
@@ -543,7 +530,7 @@ def report_smoothing_goodness(
         pdf.savefig(fig, bbox_inches="tight")
         plt.close(fig)
 
-        # 1b. Zoomed Trend Comparison (if trend state exists)
+        # 1b. Zoomed Trend Comparison
         if has_trend and zoom_bounds is not None:
             xmin, xmax = zoom_bounds
             xz = np.arange(xmin, xmax + 1)
@@ -558,7 +545,6 @@ def report_smoothing_goodness(
                 alpha=0.2,
                 label="Smoothed trend unc ($2\\sigma$)",
             )
-
             ax.plot(xz, fd_trend[xmin : xmax + 1], "o--", color="tab:orange", lw=1.5, label="Finite-diff trend")
             ax.fill_between(
                 xz,
@@ -568,19 +554,6 @@ def report_smoothing_goodness(
                 alpha=0.2,
                 label="Finite-diff unc ($2\\sigma$, propagated)",
             )
-
-            y_trend_vals = np.concatenate([
-                trend_state[xmin : xmax + 1] - trend_unc[xmin : xmax + 1],
-                trend_state[xmin : xmax + 1] + trend_unc[xmin : xmax + 1],
-                fd_trend[xmin : xmax + 1] - fd_unc[xmin : xmax + 1],
-                fd_trend[xmin : xmax + 1] + fd_unc[xmin : xmax + 1],
-            ])
-            y_trend_vals = y_trend_vals[np.isfinite(y_trend_vals)]
-            if y_trend_vals.size > 0:
-                ymin, ymax = float(np.min(y_trend_vals)), float(np.max(y_trend_vals))
-                pad = 0.05 * (ymax - ymin if ymax > ymin else 1.0)
-                ax.set_ylim(ymin - pad, ymax + pad)
-
             ax.set_xlim(xmin, xmax)
             ax.set_title("Trend Comparison: Smoothed vs Finite Difference (Zoom in)")
             ax.set_xlabel("Time index")
@@ -592,11 +565,10 @@ def report_smoothing_goodness(
             pdf.savefig(fig, bbox_inches="tight")
             plt.close(fig)
 
-        # 1c. Zoomed Scaled Bias Comparison (if bias state exists)
+        # 1c. Zoomed Scaled Bias Comparison
         if has_bias and zoom_bounds is not None:
             xmin, xmax = zoom_bounds
             xz = np.arange(xmin, xmax + 1)
-
             zoom_bias_vals = bias_state[xmin : xmax + 1]
             zoom_bias_vals = zoom_bias_vals[np.isfinite(zoom_bias_vals)]
             est_bias_val = (
@@ -604,16 +576,6 @@ def report_smoothing_goodness(
                 if zoom_bias_vals.size > 0
                 else float(np.nanmean(bias_state))
             )
-
-            uc_zoom_vals = measurement_unc_arr[xmin : xmax + 1]
-            uc_zoom_vals = uc_zoom_vals[np.isfinite(uc_zoom_vals)]
-            if uc_zoom_vals.size > 0:
-                uc_min = float(np.min(uc_zoom_vals))
-                uc_max = float(np.max(uc_zoom_vals))
-            else:
-                uc_all = measurement_unc_arr[np.isfinite(measurement_unc_arr)]
-                uc_min = float(np.min(uc_all)) if uc_all.size > 0 else np.nan
-                uc_max = float(np.max(uc_all)) if uc_all.size > 0 else np.nan
 
             fig, ax = plt.subplots(figsize=(11, 6))
             ax.plot(
@@ -629,20 +591,9 @@ def report_smoothing_goodness(
                 scaled_bias[xmin : xmax + 1] + scaled_bias_unc[xmin : xmax + 1],
                 color="tab:green",
                 alpha=0.2,
-                label=f"Scaled bias unc ($2\\sigma$; uc_ucor(2$\\sigma$) [{uc_min:.4g}, {uc_max:.4g}])",
+                label="Scaled bias unc ($2\\sigma$)",
             )
             ax.axhline(0.0, color="black", ls="--", lw=1)
-
-            y_bias_vals = np.concatenate([
-                scaled_bias[xmin : xmax + 1] - scaled_bias_unc[xmin : xmax + 1],
-                scaled_bias[xmin : xmax + 1] + scaled_bias_unc[xmin : xmax + 1],
-            ])
-            y_bias_vals = y_bias_vals[np.isfinite(y_bias_vals)]
-            if y_bias_vals.size > 0:
-                ymin, ymax = float(np.min(y_bias_vals)), float(np.max(y_bias_vals))
-                pad = 0.05 * (ymax - ymin if ymax > ymin else 1.0)
-                ax.set_ylim(ymin - pad, ymax + pad)
-
             ax.set_xlim(xmin, xmax)
             ax.set_title("Scaled Bias Component (Zoom in)")
             ax.set_xlabel("Time index")
@@ -674,237 +625,55 @@ def report_smoothing_goodness(
         # 3. Residual ACF
         fig, ax = plt.subplots(figsize=(11, 5))
         max_lags = min(50, max(1, len(valid_resid) // 4))
-        plot_acf(valid_resid, lags=max_lags, ax=ax, zero=False)
+        if valid_resid.size > 1:
+            plot_acf(valid_resid, lags=max_lags, ax=ax, zero=False)
         ax.set_title("Residual Autocorrelation Function (ACF)")
         ax.set_xlabel("Lag")
         ax.grid(True, alpha=0.3)
-        plt.tight_layout()
+        fig.tight_layout()
         if plot:
             plt.show()
         pdf.savefig(fig, bbox_inches="tight")
         plt.close(fig)
 
         fit_text = f"""
-
         Residual Metrics
         ----------------
-
         RMSE                : {rmse:.12f}
-
-            Lower is better.
-            Represents the typical reconstruction error.
-
         MAE                 : {mae:.12f}
-
-            Lower is better.
-            Average absolute residual.
-
         Bias                : {bias:.12f}
-
-            Expected value close to zero.
-            Indicates systematic over/under estimation.
-
         Maximum |Residual|  : {max_abs_resid:.12f}
-
         R²                  : {r2:.12f}
-
-            Fraction of variance reproduced by the smoothed state.
-
 
         Information Criteria
         --------------------
-
-        Log-Likelihood      : {llf:.3f}
-
-        AIC                 : {aic:.3f}
-
-        BIC                 : {bic:.3f}
-
-        HQIC                : {hqic:.3f}
-
+        Log-Likelihood      : {float(results.llf):.3f}
+        AIC                 : {float(results.aic):.3f}
+        BIC                 : {float(results.bic):.3f}
+        HQIC                : {float(results.hqic):.3f}
 
         Residual Dependence Diagnostics
         -------------------------------
-
         Durbin-Watson       : {dw:.12f}
-
-            Target ≈ 2
-
-            DW < 2 :
-                positive autocorrelation
-
-            DW > 2 :
-                negative autocorrelation
-
-
-        Ljung-Box p-values
-
-        Lag 1              : {lb_p1:.12f}
-
-        Lag 5              : {lb_p5:.12f}
-
-        Lag 10             : {lb_p10:.12f}
-
-        Target:
-            p > 0.05
-
-        Interpretation:
-
-            p > 0.05
-                no significant residual autocorrelation detected
-
-            p ≤ 0.05
-                remaining temporal structure exists
-                and may not be explained by the model
-
-
-        Notes
-        -----
-
-        These diagnostics are computed on
-        observation minus smoothed-state residuals.
-
-        They evaluate the reconstruction quality
-        and residual temporal structure.
-
-        They are not one-step-ahead forecast errors
-        and should not be interpreted as formal
-        state-space innovation diagnostics.
+        Ljung-Box p (lag 1) : {lb_p1:.12f}
+        Ljung-Box p (lag 5) : {lb_p5:.12f}
+        Ljung-Box p (lag 10): {lb_p10:.12f}
         """
         add_text_page(pdf, fit_text, title="Goodness of Fit")
 
         loo_text = f"""
-
         Leave-One-Out Cross Validation
         ------------------------------
-
-        Sample Size
-        -----------
-
-        Number of validation cases : {loo_metrics["n"]}
-
-
-        Prediction Error Metrics
-        ------------------------
-
-        RMSE                       : {loo_metrics["rmse"]:.12f}
-
-            Lower is better.
-
-            Root Mean Square Error of the leave-one-out
-            reconstruction. Measures typical prediction
-            error when one observation is withheld.
-
-
-        MAE                        : {loo_metrics["mae"]:.12f}
-
-            Lower is better.
-
-            Mean Absolute Error of the leave-one-out
-            prediction.
-
-
-        Bias                       : {loo_metrics["bias"]:.12f}
-
-            Target ≈ 0.
-
-            Positive values indicate systematic
-            overestimation.
-
-            Negative values indicate systematic
-            underestimation.
-
-
-        Prediction Skill
-        ----------------
-
-        R²                         : {loo_metrics["r2"]:.12f}
-
-            Fraction of variance reproduced when
-            individual observations are withheld.
-
-            Values close to 1 indicate that the model
-            successfully reconstructs missing observations.
-
-
-        Uncertainty Consistency
-        -----------------------
-
-        Reduced χ²                : {loo_metrics["reduced_chi2"]:.12f}
-
-            Target ≈ 1.
-
-            χ² < 1:
-                Prediction errors are smaller than
-                expected from the stated observation
-                uncertainties.
-
-                This may indicate conservative
-                uncertainty estimates or a highly
-                predictive model.
-
-            χ² > 1:
-                Prediction errors are larger than
-                expected from the observation
-                uncertainties.
-
-                This may indicate underestimated
-                uncertainties or model deficiencies.
-
-
-        Standardized Residual Mean : {loo_metrics["z_mean"]:.12f}
-
-            Target ≈ 0.
-
-            Measures systematic bias relative to the
-            observation uncertainty.
-
-
-        Standardized Residual Std  : {loo_metrics["z_std"]:.12f}
-
-            Target ≈ 1.
-
-            Std < 1:
-                Prediction errors are smaller than
-                expected from the uncertainty model.
-
-            Std > 1:
-                Prediction errors are larger than
-                expected from the uncertainty model.
-
-
-        Interpretation
-        --------------
-
-        Leave-One-Out validation evaluates the ability
-        of the state-space model to reconstruct an
-        observation that was not used during fitting.
-
-        For each observation:
-
-1. The observation is removed.
-2. The model is refitted.
-3. The removed value is reconstructed from
-            neighbouring observations.
-4. The prediction is compared with the
-            true withheld observation.
-
-        This procedure provides a direct measure of
-        interpolation performance and tests whether the
-        estimated uncertainty is statistically
-        consistent with the observed reconstruction
-        errors.
-
-        Recommended targets:
-
-            RMSE               -> as small as possible
-            MAE                -> as small as possible
-            Bias               -> approximately zero
-            R²                 -> close to one
-            Reduced χ²         -> close to one
-            z mean             -> approximately zero
-            z std              -> approximately one
-            """
+        Cases (n)           : {loo_metrics["n"]}
+        RMSE                : {loo_metrics["rmse"]:.12f}
+        MAE                 : {loo_metrics["mae"]:.12f}
+        Bias                : {loo_metrics["bias"]:.12f}
+        R²                  : {loo_metrics["r2"]:.12f}
+        Reduced χ²          : {loo_metrics["reduced_chi2"]:.12f}
+        z mean              : {loo_metrics["z_mean"]:.12f}
+        z std               : {loo_metrics["z_std"]:.12f}
+        """
         add_text_page(pdf, loo_text, title="Leave-One-Out Validation")
 
     print(f"Saved report: {out_path}")
+    return out_path

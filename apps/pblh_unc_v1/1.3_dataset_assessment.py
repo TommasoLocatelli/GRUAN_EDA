@@ -1,28 +1,35 @@
-"""
-Dataset-wide per-column quality summary across all sites and profiles:
-- total missing value count
-- number of profiles with missing values
-- longest consecutive missing run
-- overall rounded min and max values
-- export PIDs with >10 consecutive NAs in any selected column or alt_uc > threshold
-- print and save summary tables before and after excluding flagged PIDs
-"""
+"""Dataset-wide QC assessment across sites and profiles before/after PID flagging."""
 
+from __future__ import annotations
+
+import argparse
 from pathlib import Path
-import gruanpy as gp
+
 import numpy as np
 import pandas as pd
 
-PATHS = {
-    "HKO": Path(r"apps\pblh_unc_v1\pkls\gdp_2024_HKO-RS-01.pkl"),
-    "LAU": Path(r"apps\pblh_unc_v1\pkls\gdp_2024_LAU-RS-02.pkl"),
-    "LIN": Path(r"apps\pblh_unc_v1\pkls\gdp_2024_LIN-RS-01.pkl"),
-}
+import gruanpy as gp
+from config import FLAGGED_PIDS_PATH, RAW_PKL_PATHS, RunLayout, SITES
+
+SELECTED_COLS: list[str] = [
+    "time",
+    "alt", "alt_uc", "alt_gph_uc_ucor", "alt_gph_uc_tcor",
+    "temp", "temp_uc", "temp_uc_ucor", "temp_uc_scor", "temp_uc_tcor",
+    "rh", "rh_uc", "rh_uc_ucor", "rh_uc_tcor",
+    "press", "press_uc", "press_gnss_uc_ucor", "press_gnss_uc_tcor",
+    "wvmr_mass", "wvmr_mass_uc", "wvmr_mass_uc_ucor", "wvmr_mass_uc_scor", "wvmr_mass_uc_tcor",
+    "wmeri", "wmeri_uc", "wmeri_uc_ucor",
+    "wzon", "wzon_uc", "wzon_uc_ucor",
+]
 
 
-def load_sites(paths: dict[str, Path] = PATHS) -> dict[str, dict]:
+def load_sites(paths: dict[str, Path] = RAW_PKL_PATHS) -> dict[str, dict]:
     """Load site datasets keyed by profile ID (pid)."""
-    return {site: gp.read_pkl(path) for site, path in paths.items()}
+    sites: dict[str, dict] = {}
+    for site, path in paths.items():
+        if path.exists():
+            sites[site] = gp.read_pkl(path)
+    return sites
 
 
 def max_consecutive_na(series: pd.Series) -> int:
@@ -88,12 +95,8 @@ def summarize_dataset(
                     overall_min = min(overall_min, float(numeric_s.min()))
                     overall_max = max(overall_max, float(numeric_s.max()))
 
-        min_val = (
-            round(overall_min, round_decimals) if np.isfinite(overall_min) else np.nan
-        )
-        max_val = (
-            round(overall_max, round_decimals) if np.isfinite(overall_max) else np.nan
-        )
+        min_val = round(overall_min, round_decimals) if np.isfinite(overall_min) else np.nan
+        max_val = round(overall_max, round_decimals) if np.isfinite(overall_max) else np.nan
 
         rows.append({
             "column": col,
@@ -116,11 +119,7 @@ def find_flagged_pids(
     max_na_threshold: int = 10,
     alt_uc_threshold: float = 100.0,
 ) -> list[str]:
-    """
-    Return unique profile IDs (pid) where:
-    - any column in `cols` (or all columns if `cols` is None) has > `max_na_threshold` consecutive NAs, or
-    - `alt_uc` has any value > `alt_uc_threshold`.
-    """
+    """Return unique PIDs exceeding `max_na_threshold` consecutive NAs or `alt_uc_threshold`."""
     flagged_pids: list[str] = []
     seen: set[str] = set()
 
@@ -140,9 +139,10 @@ def find_flagged_pids(
                 alt_uc_num = pd.to_numeric(df["alt_uc"], errors="coerce")
                 has_high_alt_uc = bool((alt_uc_num > alt_uc_threshold).any())
 
-            if (has_long_na_run or has_high_alt_uc) and pid not in seen:
-                seen.add(pid)
-                flagged_pids.append(pid)
+            pid_str = str(pid)
+            if (has_long_na_run or has_high_alt_uc) and pid_str not in seen:
+                seen.add(pid_str)
+                flagged_pids.append(pid_str)
 
     return flagged_pids
 
@@ -150,15 +150,12 @@ def find_flagged_pids(
 def filter_sites(sites: dict[str, dict], excluded_pids: set[str]) -> dict[str, dict]:
     """Return a copy of `sites` with any `pid` in `excluded_pids` removed."""
     return {
-        site: {pid: gdp for pid, gdp in dataset.items() if pid not in excluded_pids}
+        site: {pid: gdp for pid, gdp in dataset.items() if str(pid) not in excluded_pids}
         for site, dataset in sites.items()
     }
 
 
-def save_flagged_pids(
-    pids: list[str],
-    output_path: Path | str = Path("flagged_pids.txt"),
-) -> Path:
+def save_flagged_pids(pids: list[str], output_path: Path | str = FLAGGED_PIDS_PATH) -> Path:
     """Write one profile ID per line to `output_path` and return the saved Path."""
     out = Path(output_path)
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -184,44 +181,55 @@ def save_summary_table(
     return out
 
 
-if __name__ == "__main__":
-    selected_cols = [
-        "time",
-        "alt", "alt_uc", "alt_gph_uc_ucor", "alt_gph_uc_tcor",
-        "temp", "temp_uc", "temp_uc_ucor", "temp_uc_scor", "temp_uc_tcor",
-        "rh", "rh_uc", "rh_uc_ucor", "rh_uc_tcor",
-        "press", "press_uc", "press_gnss_uc_ucor", "press_gnss_uc_tcor",
-        "wvmr_mass", "wvmr_mass_uc", "wvmr_mass_uc_ucor", "wvmr_mass_uc_scor", "wvmr_mass_uc_tcor",
-        "wmeri", "wmeri_uc", "wmeri_uc_ucor",
-        "wzon", "wzon_uc", "wzon_uc_ucor",
-    ]
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Assess raw GRUAN dataset quality.")
+    parser.add_argument("--sites", nargs="+", default=SITES, choices=SITES)
+    parser.add_argument("--run-id", default=None, help="Run ID under runs/<run_id>/assessments.")
+    parser.add_argument("--max-na", type=int, default=10)
+    parser.add_argument("--alt-uc-threshold", type=float, default=500.0)
+    parser.add_argument("--flagged-out", type=Path, default=FLAGGED_PIDS_PATH)
+    return parser.parse_args(argv)
 
-    out_dir = Path(r"apps\pblh_unc_v1")
 
-    sites = load_sites()
-    summary_table = summarize_dataset(sites, cols=selected_cols, round_decimals=3)
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    layout = RunLayout(run_id=args.run_id) if args.run_id else RunLayout()
+    out_dir = layout.assessments_dir
+
+    selected_paths = {site: RAW_PKL_PATHS[site] for site in args.sites}
+    sites = load_sites(selected_paths)
+    if not sites:
+        print("No raw pickles found; run 1.1_built_dataset.py first.")
+        return 1
+
+    summary_table = summarize_dataset(sites, cols=SELECTED_COLS, round_decimals=3)
     print("=== Before excluding flagged PIDs ===")
     print(summary_table.to_string(float_format=lambda x: f"{x:.3f}"))
     raw_table_path = save_summary_table(summary_table, out_dir / "1.3_summary_before.csv")
 
     flagged = find_flagged_pids(
         sites,
-        cols=selected_cols,
-        max_na_threshold=10,
-        alt_uc_threshold=500.0,
+        cols=SELECTED_COLS,
+        max_na_threshold=args.max_na,
+        alt_uc_threshold=args.alt_uc_threshold,
     )
     flagged_set = set(flagged)
-    saved_file = save_flagged_pids(flagged, output_path=out_dir / "1.3_flagged_pids.txt")
+    saved_file = save_flagged_pids(flagged, output_path=args.flagged_out)
 
     print(f"\nFlagged PIDs saved to {saved_file}:")
     for site, dataset in sites.items():
-        site_flagged_count = sum(1 for pid in dataset if pid in flagged_set)
+        site_flagged_count = sum(1 for pid in dataset if str(pid) in flagged_set)
         print(f"  {site}: {site_flagged_count}/{len(dataset)}")
 
     clean_sites = filter_sites(sites, flagged_set)
-    clean_summary_table = summarize_dataset(clean_sites, cols=selected_cols, round_decimals=3)
+    clean_summary_table = summarize_dataset(clean_sites, cols=SELECTED_COLS, round_decimals=3)
     print("\n=== After excluding flagged PIDs ===")
     print(clean_summary_table.to_string(float_format=lambda x: f"{x:.3f}"))
     clean_table_path = save_summary_table(clean_summary_table, out_dir / "1.3_summary_after.csv")
 
     print(f"\nSaved summary tables to {raw_table_path} and {clean_table_path}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

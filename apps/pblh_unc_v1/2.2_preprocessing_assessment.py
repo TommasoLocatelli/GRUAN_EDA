@@ -1,33 +1,30 @@
-"""
-Post-preprocessing quality check and launch summary across HKO, LAU, and LIN:
-- Print available columns in `gdp.data`
-- Compute min, max, and NaN counts across every variable in `gdp.data`
-- Summarize launches by time of day, season, and local hour
-- Plot stacked bar charts for day/night and seasonal distributions
-"""
+"""Post-preprocessing QC check and launch summary across HKO, LAU, and LIN."""
 
+from __future__ import annotations
+
+import argparse
 from collections import Counter
 from pathlib import Path
-import gruanpy as gp
+
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import tqdm
 
-PATHS = {
-    "HKO": Path(r"apps\pblh_unc_v1\pkls\gdp_2024_HKO_preprocessed.pkl"),
-    "LAU": Path(r"apps\pblh_unc_v1\pkls\gdp_2024_LAU_preprocessed.pkl"),
-    "LIN": Path(r"apps\pblh_unc_v1\pkls\gdp_2024_LIN_preprocessed.pkl"),
-}
+import gruanpy as gp
+from config import PREPROC_PATHS, RunLayout, SITE_ORDER, SITES
 
-SITE_ORDER = ["LIN", "HKO", "LAU"]
-DN_CATEGORIES = ["daytime", "nighttime"]
-SEASON_CATEGORIES = ["winter", "spring", "summer", "autumn"]
+DN_CATEGORIES: list[str] = ["daytime", "nighttime"]
+SEASON_CATEGORIES: list[str] = ["winter", "spring", "summer", "autumn"]
 
 
-def load_preprocessed_sites(paths: dict[str, Path] = PATHS) -> dict[str, dict]:
+def load_preprocessed_sites(paths: dict[str, Path] = PREPROC_PATHS) -> dict[str, dict]:
     """Load preprocessed site datasets keyed by profile ID (pid)."""
-    return {site: gp.read_pkl(path) for site, path in paths.items()}
+    sites: dict[str, dict] = {}
+    for site, path in paths.items():
+        if path.exists():
+            sites[site] = gp.read_pkl(path)
+    return sites
 
 
 def print_gdp_columns(sites: dict[str, dict]) -> None:
@@ -156,9 +153,14 @@ def prepare_stacked(counter_dicts: list[Counter], categories: list[str]) -> np.n
 def plot_launch_distributions(
     site_summaries: dict[str, tuple[Counter, Counter, Counter]],
     site_order: list[str] = SITE_ORDER,
+    save_path: Path | None = None,
+    show: bool = True,
 ) -> None:
     """Plot stacked bar charts of daytime/nighttime and seasonal profile counts."""
     ordered_sites = [s for s in site_order if s in site_summaries]
+    if not ordered_sites:
+        return
+
     dn_stacked = prepare_stacked(
         [site_summaries[s][0] for s in ordered_sites], DN_CATEGORIES
     )
@@ -168,25 +170,16 @@ def plot_launch_distributions(
 
     fig, axes = plt.subplots(1, 2, figsize=(15, 6))
 
-    # Left panel: daytime vs nighttime
     ax = axes[0]
     bottom = np.zeros(len(ordered_sites))
     colors_dn = ["#1f77b4", "#ff7f0e"]
     for i, cat in enumerate(DN_CATEGORIES):
-        ax.bar(
-            ordered_sites,
-            dn_stacked[:, i],
-            bottom=bottom,
-            label=cat,
-            color=colors_dn[i],
-        )
+        ax.bar(ordered_sites, dn_stacked[:, i], bottom=bottom, label=cat, color=colors_dn[i])
         bottom += dn_stacked[:, i]
-
     ax.set_ylabel("Number of profiles")
     ax.grid(axis="y", alpha=0.3)
     ax.legend(loc="lower center", bbox_to_anchor=(0.5, 1.02), ncol=2)
 
-    # Right panel: seasons
     ax = axes[1]
     bottom = np.zeros(len(ordered_sites))
     colors_season = ["#2ca02c", "#d62728", "#8c564b", "#17becf"]
@@ -199,33 +192,61 @@ def plot_launch_distributions(
             color=colors_season[i],
         )
         bottom += season_stacked[:, i]
-
     ax.set_ylabel("")
     ax.grid(axis="y", alpha=0.3)
     ax.legend(loc="lower center", bbox_to_anchor=(0.5, 1.02), ncol=2)
 
-    plt.tight_layout()
-    plt.subplots_adjust(
-        top=0.775,
-        bottom=0.10,
-        left=0.10,
-        right=0.95,
-        hspace=0.20,
-        wspace=0.25,
+    fig.tight_layout()
+    fig.subplots_adjust(
+        top=0.775, bottom=0.10, left=0.10, right=0.95, hspace=0.20, wspace=0.25
     )
-    plt.show()
+
+    if save_path is not None:
+        save_path.parent.mkdir(parents=True, exist_ok=True)
+        fig.savefig(save_path, dpi=150)
+
+    if show:
+        plt.show()
+    plt.close(fig)
 
 
-if __name__ == "__main__":
-    sites = load_preprocessed_sites(PATHS)
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Assess preprocessed GRUAN datasets.")
+    parser.add_argument("--sites", nargs="+", default=SITES, choices=SITES)
+    parser.add_argument("--run-id", default=None, help="Run ID under runs/<run_id>/assessments.")
+    parser.add_argument("--no-plots", action="store_true")
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    layout = RunLayout(run_id=args.run_id) if args.run_id else RunLayout()
+    out_dir = layout.assessments_dir
+
+    selected_paths = {site: PREPROC_PATHS[site] for site in args.sites}
+    sites = load_preprocessed_sites(selected_paths)
+    if not sites:
+        print("No preprocessed pickles found; run 2.1_preprocessing.py first.")
+        return 1
+
     print_gdp_columns(sites)
-
-    # Exclude `time` if it is a datetime/timestamp column; remove from exclude_cols if numeric
-    check_all_variables_minmax(sites, exclude_cols={"time"})
+    summary_df = check_all_variables_minmax(sites, exclude_cols={"time"})
+    out_dir.mkdir(parents=True, exist_ok=True)
+    summary_df.to_csv(out_dir / "2.2_variable_summary.csv")
 
     site_summaries = {
         site_key: analyze_site(dataset, site_key)
         for site_key, dataset in sites.items()
     }
     print_launch_summary(site_summaries, site_order=SITE_ORDER)
-    plot_launch_distributions(site_summaries, site_order=SITE_ORDER)
+    plot_launch_distributions(
+        site_summaries,
+        site_order=SITE_ORDER,
+        save_path=layout.report_dir("2.2_preprocessing_assessment") / "launch_distributions.png",
+        show=not args.no_plots,
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

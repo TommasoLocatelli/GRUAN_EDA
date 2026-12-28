@@ -1,48 +1,44 @@
+"""Inspect example PBLH profiles, smoothed states, and Monte Carlo violin distributions."""
+
 from __future__ import annotations
 
+import argparse
 from pathlib import Path
 from typing import Any
 
-import gruanpy as gp
-from gruanpy.physics.pblh import apply_pblh_methods
-from gruanpy.plots.color_map import map_labels_to_colors
-from matplotlib.patches import Patch
 import matplotlib.pyplot as plt
+from matplotlib.patches import Patch
 import numpy as np
 import pandas as pd
 import seaborn as sns
 
-FIT_ROOT = Path(r"apps\pblh_unc_v1\outputs\3.2_ten_test")
-PREPROC_PATHS: dict[str, Path] = {
-    "HKO": Path(r"apps\pblh_unc_v1\pkls\gdp_2024_HKO_preprocessed.pkl"),
-    "LAU": Path(r"apps\pblh_unc_v1\pkls\gdp_2024_LAU_preprocessed.pkl"),
-    "LIN": Path(r"apps\pblh_unc_v1\pkls\gdp_2024_LIN_preprocessed.pkl"),
-}
+import gruanpy as gp
+from gruanpy.physics.pblh import apply_pblh_methods
+from gruanpy.plots.color_map import map_labels_to_colors
+from config import PBLH_METHODS, PREPROC_PATHS, RunLayout, SITES, VARIABLES
 
-SITE = "HKO"
-PIDS: list[str] | None = None  # None -> iterates through all PIDs in smoothed_states.parquet
-OPTIMIZER = "powell"  # e.g. "powell", "lbfgs", "nm"
-MODEL_FAMILY = "LLT"  # e.g. "LLL", "LLT", "DetLLT"
-VARIANT = "fixed_uc"  # e.g. "mle", "fixed_uc", "fixed_uc_ucor", "fixed_uc_ucor_bias_uc_cor"
-VARIABLES = ["alt", "theta_v", "rh", "wzon", "wmeri"]
-PBLH_METHODS = ["pblh_pm", "pblh_theta", "pblh_rh", "pblh_Ri"]
-PBLH_KEYS = ["pm", "theta", "rh", "ri"]
-SHOW_PLOTS = True
+PBLH_KEYS: list[str] = ["pm", "theta", "rh", "ri"]
 
-VAR_LABELS = {
+VAR_LABELS: dict[str, str] = {
     "theta_v": r"$\theta_v$ [K]",
     "rh": r"RH [%]",
     "wzon": r"$u$ [m/s]",
     "wmeri": r"$v$ [m/s]",
 }
 
-VIOLIN_ORDER = ["PM", "THETA", "RH", "RI"]
-VIOLIN_TICK_LABELS = ["PM", r"$\theta_v$", "RH", "Ri"]
+VIOLIN_ORDER: list[str] = ["PM", "THETA", "RH", "RI"]
+VIOLIN_TICK_LABELS: list[str] = ["PM", r"$\theta_v$", "RH", "Ri"]
+VIOLIN_PALETTE: dict[str, str] = {
+    "PM": map_labels_to_colors["pblh_pm"],
+    "THETA": map_labels_to_colors["pblh_theta"],
+    "RH": map_labels_to_colors["pblh_rh"],
+    "RI": map_labels_to_colors["pblh_Ri"],
+}
 
 
 def _extract_pblh_dict(df_in: pd.DataFrame) -> dict[str, float]:
     work = df_in.copy()
-    vals = apply_pblh_methods(work, methods=PBLH_METHODS, values=True)
+    vals = apply_pblh_methods(work, methods=list(PBLH_METHODS), values=True)
     return {
         key: (float(val) if val is not None and np.isfinite(val) else np.nan)
         for key, val in zip(PBLH_KEYS, vals)
@@ -82,7 +78,11 @@ def _span_with_unc(values: np.ndarray, unc: np.ndarray) -> tuple[float, float]:
 
 
 def _plot_violin_profile(
+    site: str,
     pid: str,
+    model_family: str,
+    variant: str,
+    optimizer: str,
     obs_df: pd.DataFrame,
     smooth_df: pd.DataFrame,
     smooth_unc: dict[str, np.ndarray],
@@ -101,7 +101,8 @@ def _plot_violin_profile(
     rh_o_unc = pd.to_numeric(obs_df.get("rh_uc", 0.0), errors="coerce").fillna(0.0).to_numpy(dtype=float)
     rh_s_unc = smooth_unc.get("rh", np.zeros_like(rh_s))
 
-    wind_col = "wmeri" if obs_df["wmeri"].notna().any() else "wzon"
+    has_wmeri = "wmeri" in obs_df.columns and obs_df["wmeri"].notna().any()
+    wind_col = "wmeri" if has_wmeri else "wzon"
     w_o = pd.to_numeric(obs_df[wind_col], errors="coerce").to_numpy(dtype=float)
     w_s = pd.to_numeric(smooth_df[wind_col], errors="coerce").to_numpy(dtype=float)
     w_o_unc = pd.to_numeric(obs_df.get(f"{wind_col}_uc", 0.0), errors="coerce").fillna(0.0).to_numpy(dtype=float)
@@ -111,7 +112,7 @@ def _plot_violin_profile(
     ymin = -50.0
     ymax = float(np.nanmax([np.nanmax(alt_o), np.nanmax(alt_s)]) + 50.0)
 
-    # 1. theta_v (obs & smoothed values + 2sigma uncertainties)
+    # 1. theta_v
     ax = axes[0]
     thv_xmin, thv_xmax = _span_with_unc(
         np.concatenate([thv_o, thv_s]),
@@ -152,7 +153,7 @@ def _plot_violin_profile(
     ax.grid(True)
     ax.legend(loc="lower center", bbox_to_anchor=(0.5, 1.02), ncol=1, fontsize=12)
 
-    # 2. RH (obs & smoothed values + 2sigma uncertainties)
+    # 2. RH
     ax = axes[1]
     rh_xmin, rh_xmax = _span_with_unc(
         np.concatenate([rh_o, rh_s]),
@@ -189,7 +190,7 @@ def _plot_violin_profile(
     ax.grid(True)
     ax.legend(loc="lower center", bbox_to_anchor=(0.5, 1.02), ncol=1, fontsize=12)
 
-    # 3. Wind (obs & smoothed values + 2sigma uncertainties)
+    # 3. Wind
     ax = axes[2]
     w_xmin, w_xmax = _span_with_unc(
         np.concatenate([w_o, w_s]),
@@ -227,7 +228,7 @@ def _plot_violin_profile(
     ax.grid(True)
     ax.legend(loc="lower center", bbox_to_anchor=(0.5, 1.02), ncol=1, fontsize=12)
 
-    # 4. Violin panel (PBLH estimates & uncertainties in legend)
+    # 4. Violin panel
     ax = axes[3]
     frames = []
     for key in PBLH_KEYS:
@@ -242,14 +243,12 @@ def _plot_violin_profile(
             data=df_violin,
             x="Method",
             y="PBLH",
+            hue="Method",
             order=VIOLIN_ORDER,
+            hue_order=VIOLIN_ORDER,
+            legend=False,
             ax=ax,
-            palette={
-                "PM": map_labels_to_colors["pblh_pm"],
-                "THETA": map_labels_to_colors["pblh_theta"],
-                "RH": map_labels_to_colors["pblh_rh"],
-                "RI": map_labels_to_colors["pblh_Ri"],
-            },
+            palette=VIOLIN_PALETTE,
             cut=0,
             inner="quartile",
             linewidth=1.2,
@@ -286,30 +285,31 @@ def _plot_violin_profile(
     if pblh_handles:
         ax.legend(handles=pblh_handles, loc="lower center", bbox_to_anchor=(0.5, 1.02), ncol=1, fontsize=11)
 
-    fig.suptitle(f"{SITE} PID {pid} — {MODEL_FAMILY}/{VARIANT}/{OPTIMIZER}", y=0.98)
-    plt.tight_layout()
-    plt.subplots_adjust(top=0.68, bottom=0.12, left=0.06, right=0.99, wspace=0.18)
+    fig.suptitle(f"{site} PID {pid} — {model_family}/{variant}/{optimizer}", y=0.98)
+    fig.tight_layout()
+    fig.subplots_adjust(top=0.68, bottom=0.12, left=0.06, right=0.99, wspace=0.18)
     plt.show()
     plt.close(fig)
 
 
 def run_pid(
+    site: str,
     pid: str,
     sub_pid: pd.DataFrame,
     dataset: dict[str, Any],
     sim_dir: Path,
-    optimizer: str = OPTIMIZER,
-    model_family: str = MODEL_FAMILY,
-    variant: str = VARIANT,
+    optimizer: str,
+    model_family: str,
+    variant: str,
+    show_plots: bool = True,
 ) -> dict[str, Any]:
+    pkl_path = PREPROC_PATHS[site]
     if pid not in dataset:
-        raise KeyError(f"PID {pid} not found in {PREPROC_PATHS[SITE]}")
+        raise KeyError(f"PID {pid} not found in {pkl_path}")
     base_data = dataset[pid].data.copy()
 
-    # 1. Observations
     obs_pblh = _extract_pblh_dict(base_data)
 
-    # 2. Smoothed states
     smooth_series: dict[str, np.ndarray] = {}
     smooth_unc: dict[str, np.ndarray] = {}
     for var in VARIABLES:
@@ -319,12 +319,14 @@ def run_pid(
             smooth_series[var] = v_df[col].to_numpy(dtype=float)
             if "level_var" in v_df.columns:
                 smooth_unc[var] = np.sqrt(
-                    np.maximum(pd.to_numeric(v_df["level_var"], errors="coerce").to_numpy(dtype=float), 0.0)
+                    np.maximum(
+                        pd.to_numeric(v_df["level_var"], errors="coerce").to_numpy(dtype=float),
+                        0.0,
+                    )
                 )
     smooth_df = _build_profile_df(base_data, smooth_series)
     smooth_pblh = _extract_pblh_dict(smooth_df)
 
-    # 3. Simulations
     sim_by_var: dict[str, np.ndarray] = {}
     for var in VARIABLES:
         draws = _load_sim_draws(sim_dir, pid, var, model_family, variant, optimizer)
@@ -346,7 +348,7 @@ def run_pid(
         "sim_q025": sim_pblh_df.quantile(0.025) if not sim_pblh_df.empty else np.nan,
         "sim_q975": sim_pblh_df.quantile(0.975) if not sim_pblh_df.empty else np.nan,
     })
-    print(f"\n[{SITE} | PID {pid}] PBLH summary ({model_family}/{variant}/{optimizer}):")
+    print(f"\n[{site} | PID {pid}] PBLH summary ({model_family}/{variant}/{optimizer}):")
     print(summary.round(2))
 
     pblh_info: dict[str, dict[str, Any]] = {}
@@ -361,21 +363,30 @@ def run_pid(
             "samples": samples,
         }
 
-    if SHOW_PLOTS:
-        _plot_violin_profile(pid, base_data, smooth_df, smooth_unc, pblh_info)
+    if show_plots:
+        _plot_violin_profile(
+            site, pid, model_family, variant, optimizer, base_data, smooth_df, smooth_unc, pblh_info
+        )
 
     return {"pid": pid, "summary": summary, "pblh_info": pblh_info}
 
 
 def run_loop(
-    site: str = SITE,
-    pids: list[str] | None = PIDS,
-    optimizer: str = OPTIMIZER,
-    model_family: str = MODEL_FAMILY,
-    variant: str = VARIANT,
+    site: str = "HKO",
+    run_id: str | None = None,
+    pids: list[str] | None = None,
+    optimizer: str = "powell",
+    model_family: str = "LLT",
+    variant: str = "fixed_uc",
+    show_plots: bool = True,
 ) -> list[dict[str, Any]]:
-    site_out = FIT_ROOT / site
-    states_df = pd.read_parquet(site_out / "smoothed_states.parquet")
+    layout = RunLayout(run_id=run_id) if run_id else RunLayout()
+    site_out = layout.fits_dir / site
+    states_path = site_out / "smoothed_states.parquet"
+    if not states_path.exists():
+        raise FileNotFoundError(f"Missing smoothed_states.parquet: {states_path}")
+
+    states_df = pd.read_parquet(states_path)
     states_df["pid"] = states_df["pid"].astype(str)
 
     sub = states_df[
@@ -404,6 +415,7 @@ def run_loop(
         try:
             results.append(
                 run_pid(
+                    site=site,
                     pid=pid,
                     sub_pid=sub_pid,
                     dataset=dataset,
@@ -411,6 +423,7 @@ def run_loop(
                     optimizer=optimizer,
                     model_family=model_family,
                     variant=variant,
+                    show_plots=show_plots,
                 )
             )
         except KeyboardInterrupt:
@@ -421,5 +434,31 @@ def run_loop(
     return results
 
 
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Inspect example PBLH profiles and MC draws.")
+    parser.add_argument("--site", default="HKO", choices=list(SITES))
+    parser.add_argument("--run-id", default=None)
+    parser.add_argument("--pids", nargs="+", default=None)
+    parser.add_argument("--optimizer", default="powell")
+    parser.add_argument("--model-family", default="LLT")
+    parser.add_argument("--variant", default="fixed_uc")
+    parser.add_argument("--no-plots", action="store_true")
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    run_loop(
+        site=args.site,
+        run_id=args.run_id,
+        pids=args.pids,
+        optimizer=args.optimizer,
+        model_family=args.model_family,
+        variant=args.variant,
+        show_plots=not args.no_plots,
+    )
+    return 0
+
+
 if __name__ == "__main__":
-    run_loop()
+    raise SystemExit(main())
