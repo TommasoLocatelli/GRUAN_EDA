@@ -462,3 +462,7 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
+"""
+python -c "import sys; from pathlib import Path; import importlib.util; repo = Path('.').resolve(); pblh = (repo / 'apps/pblh_unc_v1').resolve(); sys.path[:0] = [str(repo), str(pblh)]; spec = importlib.util.spec_from_file_location('pblh_ex', pblh / '4.1_pblh_examples.py'); mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod); pre_dir = pblh / 'cache/preprocessed_three_test'; mod.PREPROC_PATHS.update({s: pre_dir / p.name for s, p in mod.PREPROC_PATHS.items()}); mod.run_loop(site='HKO', run_id='three_test', show_plots=True)"
+"""

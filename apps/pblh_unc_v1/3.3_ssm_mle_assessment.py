@@ -272,3 +272,7 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
+"""
+python -c "import sys; from pathlib import Path; import importlib.util; repo = Path('.').resolve(); pblh = (repo / 'apps/pblh_unc_v1').resolve(); sys.path[:0] = [str(repo), str(pblh)]; spec = importlib.util.spec_from_file_location('mle_assess', pblh / '3.3_ssm_mle_assessment.py'); mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod); pre_dir = pblh / 'cache/preprocessed_three_test'; mod.PREPROC_PATHS.update({s: pre_dir / p.name for s, p in mod.PREPROC_PATHS.items()}); layout = mod.RunLayout(run_id='three_test'); raw_df = mod.load_summaries(layout.fits_dir, sites=mod.SITES); ok_df = mod.step1_integrity(raw_df); opt = mod.step2_optimizer(ok_df); mod.step3_model_family(ok_df, opt); mod.step4_uncertainty(ok_df, opt, show_plots=False); mod.step5_sigma(ok_df, opt, sites=mod.SITES)"
+"""

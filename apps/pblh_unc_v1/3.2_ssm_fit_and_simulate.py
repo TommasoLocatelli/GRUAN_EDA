@@ -429,3 +429,7 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
+"""
+python -c "import sys; from pathlib import Path; import importlib.util; repo = Path('.').resolve(); pblh = (repo / 'apps/pblh_unc_v1').resolve(); sys.path[:0] = [str(repo), str(pblh)]; spec = importlib.util.spec_from_file_location('fit_sim', pblh / '3.2_ssm_fit_and_simulate.py'); mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod); pre_dir = pblh / 'cache/preprocessed_three_test'; layout = mod.RunLayout(run_id='three_test'); [mod.run_site(s, pre_dir / p.name, layout.fits_dir, sites_to_skip_existing=False, max_profiles=3) for s, p in mod.PREPROC_PATHS.items()]"
+"""

@@ -246,3 +246,7 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
+"""
+python -c "import sys; from pathlib import Path; import importlib.util; pblh = Path('apps/pblh_unc_v1').resolve(); sys.path.insert(0, str(pblh)); spec = importlib.util.spec_from_file_location('pblh_res', pblh / '4.3_pblh_results.py'); mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod); raise SystemExit(mod.main(['--run-id', 'three_test', '--no-plots']))"
+"""

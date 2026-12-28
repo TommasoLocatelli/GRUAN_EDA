@@ -13,7 +13,7 @@ from pathlib import Path
 import tqdm
 
 import gruanpy as gp
-from config import RAW_PKL_PATHS, RAW_SITE_FOLDERS, RunLayout, SITES
+from config import RAW_PKL_DIR, RAW_PKL_PATHS, RAW_SITE_FOLDERS, RunLayout, SITES
 
 TO_DROP = {"theta_v", "theta_v_uc_ucor", "theta_v_uc_cor"}
 COLUMNS = [c for c in gp.COLUMNS_OF_INTEREST if c not in TO_DROP]
@@ -36,6 +36,7 @@ def build_site_dataset(
     log,
     upper_bound: float = 4000.0,
     filter_lin_synoptic: bool = True,
+    max_profiles: int | None = None,
 ) -> Path | None:
     dataset: dict = {}
 
@@ -55,6 +56,10 @@ def build_site_dataset(
             f for f in nc_files if ("T000000" in f.name or "T120000" in f.name)
         ]
         log(f"[{site}] Keeping only T00 and T12 files: {len(nc_files)} found")
+
+    if max_profiles is not None:
+        nc_files = nc_files[:max_profiles]
+        log(f"[{site}] Limiting to first {len(nc_files)} .nc files")
 
     for nc in tqdm.tqdm(nc_files, desc=f"{site} GDP"):
         try:
@@ -97,6 +102,18 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--run-id", default=None, help="Run ID for logs under runs/<run_id>/logs.")
     parser.add_argument("--upper-bound", type=float, default=4000.0)
     parser.add_argument(
+        "--max-profiles",
+        type=int,
+        default=None,
+        help="Limit the number of .nc files processed per site.",
+    )
+    parser.add_argument(
+        "--output-dir",
+        type=Path,
+        default=None,
+        help="Optional directory for output pickles (defaults to config RAW_PKL_DIR).",
+    )
+    parser.add_argument(
         "--no-lin-filter",
         action="store_true",
         help="Include all LIN launch times instead of only T000000 and T120000.",
@@ -111,15 +128,22 @@ def main(argv: list[str] | None = None) -> int:
     log_path = layout.logs_dir / f"gdp_loader_{stamp}.log"
     log = _make_logger(log_path)
 
+    out_dir = args.output_dir if args.output_dir is not None else RAW_PKL_DIR
+
     start_time = time.time()
     for site in args.sites:
+        default_path = RAW_PKL_PATHS[site]
+        output_path = (
+            default_path if args.output_dir is None else out_dir / default_path.name
+        )
         build_site_dataset(
             site=site,
             folder=RAW_SITE_FOLDERS[site],
-            output_path=RAW_PKL_PATHS[site],
+            output_path=output_path,
             log=log,
             upper_bound=args.upper_bound,
             filter_lin_synoptic=not args.no_lin_filter,
+            max_profiles=args.max_profiles,
         )
 
     elapsed = time.time() - start_time
@@ -131,3 +155,7 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
+"""
+python apps\pblh_unc_v1\1.1_built_dataset.py --run-id three_test --max-profiles 3 --output-dir apps\pblh_unc_v1\cache\raw_pickles_three_test
+"""
