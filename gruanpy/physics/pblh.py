@@ -1,196 +1,299 @@
-# Various methods to estimate the Planetary Boundary Layer Height (PBLH).
+"""Methods to estimate the Planetary Boundary Layer Height (PBLH) from radiosonde profiles."""
+
+from __future__ import annotations
 
 import numpy as np
-from gruanpy.physics.formulas import (tetens_equation,
-    saturation_vapor_pressure_uncertainty,
-    water_vapor_pressure_from_RH,
-    water_vapor_pressure_uncertainty,
-    virtual_temperature,
-    virtual_temperature_uncertainty,
-    potential_temperature,
-    potential_temperature_uncertainty,
+import pandas as pd
+
+from gruanpy.physics.formulas import (
+    bulk_richardson_number,
     finite_difference_gradient,
     finite_difference_gradient_uncertainty,
-    water_vapor_saturation_mass,
     mixing_ratio_from_RH,
+    potential_temperature,
+    potential_temperature_uncertainty,
+    saturation_vapor_pressure_uncertainty,
     specific_humidity_from_mixing_ratio,
+    tetens_equation,
     virtual_potential_temperature,
-    bulk_richardson_number)
+    virtual_temperature,
+    virtual_temperature_uncertainty,
+    water_vapor_pressure_from_RH,
+    water_vapor_pressure_uncertainty,
+    water_vapor_saturation_mass,
+)
 
-COLUMNS_OF_INTEREST=['time', 
-                    'alt', 'alt_uc', 'alt_gph_uc_ucor', 'alt_gph_uc_tcor',
-                    'temp', 'temp_uc', 'temp_uc_ucor', 'temp_uc_scor', 'temp_uc_tcor',
-                    'theta_v', 'theta_v_uc_ucor', 'theta_v_uc_cor',
-                    'rh', 'rh_uc', 'rh_uc_ucor', 'rh_uc_tcor',
-                    'press', 'press_uc', 'press_gnss_uc_ucor', 'press_gnss_uc_tcor',
-                    'wvmr_mass', 'wvmr_mass_uc', 'wvmr_mass_uc_ucor', 'wvmr_mass_uc_scor', 'wvmr_mass_uc_tcor',
-                    'wmeri', 'wmeri_uc', 'wmeri_uc_ucor',
-                    'wzon', 'wzon_uc', 'wzon_uc_ucor']
+COLUMNS_OF_INTEREST = [
+    "time",
+    "alt",
+    "alt_uc",
+    "alt_gph_uc_ucor",
+    "alt_gph_uc_tcor",
+    "temp",
+    "temp_uc",
+    "temp_uc_ucor",
+    "temp_uc_scor",
+    "temp_uc_tcor",
+    "theta_v",
+    "theta_v_uc_ucor",
+    "theta_v_uc_cor",
+    "rh",
+    "rh_uc",
+    "rh_uc_ucor",
+    "rh_uc_tcor",
+    "press",
+    "press_uc",
+    "press_gnss_uc_ucor",
+    "press_gnss_uc_tcor",
+    "wvmr_mass",
+    "wvmr_mass_uc",
+    "wvmr_mass_uc_ucor",
+    "wvmr_mass_uc_scor",
+    "wvmr_mass_uc_tcor",
+    "wmeri",
+    "wmeri_uc",
+    "wmeri_uc_ucor",
+    "wzon",
+    "wzon_uc",
+    "wzon_uc_ucor",
+]
 
-def apply_upper_bound(data, upper_bound=3500, apply=True):
-    ground_level = data['alt'].min()
-    upper_bound = ground_level + upper_bound
+
+def _ensure_column(df: pd.DataFrame, col: str, values) -> None:
+    if col not in df.columns:
+        df[col] = values
+
+
+def _ensure_moisture_and_virtual_theta(
+    data: pd.DataFrame,
+    propagate_uncertainty: bool = False,
+    *,
+    theta_col: str = "virtual_theta",
+) -> str:
+    """Populate saturation vapor pressure, vapor pressure, Tv, and virtual theta if absent."""
+    _ensure_column(data, "es", tetens_equation(data["temp"]))
+    if propagate_uncertainty and "es_uc" not in data.columns:
+        data["es_uc"] = saturation_vapor_pressure_uncertainty(data["temp"], data["temp_uc"])
+
+    _ensure_column(data, "e", water_vapor_pressure_from_RH(data["rh"], data["es"]))
+    if propagate_uncertainty and "e_uc" not in data.columns:
+        data["e_uc"] = water_vapor_pressure_uncertainty(
+            data["rh"], data["es"], data["rh_uc"], data["es_uc"]
+        )
+
+    _ensure_column(
+        data,
+        "virtual_temp",
+        virtual_temperature(data["temp"], data["e"], data["press"]),
+    )
+    if propagate_uncertainty and "virtual_temp_uc" not in data.columns:
+        data["virtual_temp_uc"] = virtual_temperature_uncertainty(
+            data["temp"],
+            data["e"],
+            data["press"],
+            data["temp_uc"],
+            data["e_uc"],
+            data["press_uc"],
+        )
+
+    _ensure_column(
+        data,
+        theta_col,
+        potential_temperature(data["virtual_temp"], data["press"]),
+    )
+    theta_uc_col = f"{theta_col}_uc"
+    if propagate_uncertainty and theta_uc_col not in data.columns:
+        data[theta_uc_col] = potential_temperature_uncertainty(
+            data["virtual_temp"],
+            data["press"],
+            data["virtual_temp_uc"],
+            data["press_uc"],
+        )
+    return theta_col
+
+
+def apply_upper_bound(
+    data: pd.DataFrame,
+    upper_bound: float = 3500,
+    apply: bool = True,
+) -> pd.DataFrame | float:
+    """Filter profile up to ``alt.min() + upper_bound`` or return that threshold."""
+    ground_level = data["alt"].min()
+    bound = ground_level + upper_bound
     if apply:
-        return data[data['alt'] <= upper_bound]
-    else:
-        return upper_bound
+        return data[data["alt"] <= bound].copy()
+    return bound
 
-def parcel_method(data, propagate_uncertainty=False):
-    """
-    "Mixing height based on hypothetical vertical displacement of a parcel of air 
-    from the surface and identification of the height at which virtual potential temperature 
-    is equal to the surface value." Seidel et al. (2010)"
-    """
-    # computes missing variables if not present
-    data['es']=tetens_equation(data['temp']) if 'es' not in data else data['es']
-    data['es_uc']=saturation_vapor_pressure_uncertainty(data['temp'], data['temp_uc']) if 'es' not in data and propagate_uncertainty else None
-    data['e']=water_vapor_pressure_from_RH(data['rh'], data['es']) if 'e' not in data else data['e']
-    data['e_uc']=water_vapor_pressure_uncertainty(data['rh'], data['es'], data['rh_uc'], data['es_uc']) if 'e_uc' not in data and propagate_uncertainty else None
-    data['virtual_temp']=virtual_temperature(data['temp'], data['e'], data['press']) if 'virtual_temp' not in data else data['virtual_temp']
-    data['virtual_temp_uc']=virtual_temperature_uncertainty(data['temp'], data['e'], data['press'], data['temp_uc'], data['e_uc'], data['press_uc']) if 'virtual_temp_uc' not in data and propagate_uncertainty else None
-    data['virtual_theta']=potential_temperature(data['virtual_temp'], data['press']) if 'virtual_theta' not in data else data['virtual_theta']
-    data['virtual_theta_uc']=potential_temperature_uncertainty(data['virtual_temp'], data['press'], data['virtual_temp_uc'], data['press_uc']) if 'theta_uc' not in data and propagate_uncertainty else None
-    # apply parcel method criterion
-    data['pblh_pm'] = 0
-    surface_virtual_potential_temperature = data['virtual_theta'].iloc[0]
-    index = data[data['virtual_theta'] > surface_virtual_potential_temperature].index
-    if not index.empty:
-        pblh_index = index[0]
-        data.at[pblh_index, 'pblh_pm'] = 1
-    else:
-        data.at[data.index[0], 'pblh_pm'] = 1  # If no crossing found, set to the lowest level
-    return data
 
-def potential_temperature_gradient(data, virtual=False, propagate_uncertainty=False):
-    """
-    "Location of the maximum vertical gradient of potential temperature." 
-    Seidel et al. (2010)
-    The virtual flag indicates whether to use virtual potential temperature
-    (if True) or potential temperature (if False).
-    Vertical gradient is computed using finite differences.
-    """
-    # computes missing variables if not present
+def parcel_method(
+    data: pd.DataFrame,
+    propagate_uncertainty: bool = False,
+    inplace: bool = False,
+) -> pd.DataFrame:
+    """Estimate PBLH using the parcel method (Seidel et al., 2010)."""
+    out = data if inplace else data.copy()
+    _ensure_moisture_and_virtual_theta(
+        out, propagate_uncertainty=propagate_uncertainty, theta_col="virtual_theta"
+    )
+
+    out["pblh_pm"] = 0
+    surface_virtual_potential_temperature = out["virtual_theta"].iloc[0]
+    crossing_idx = out.index[out["virtual_theta"] > surface_virtual_potential_temperature]
+    if len(crossing_idx) > 0:
+        out.at[crossing_idx[0], "pblh_pm"] = 1
+    else:
+        out.at[out.index[0], "pblh_pm"] = 1
+    return out
+
+
+def potential_temperature_gradient(
+    data: pd.DataFrame,
+    virtual: bool = False,
+    propagate_uncertainty: bool = False,
+    inplace: bool = False,
+) -> pd.DataFrame:
+    """Estimate PBLH from the maximum vertical gradient of (virtual) potential temperature."""
+    out = data if inplace else data.copy()
     if virtual:
-        temp_clmn='virtual_theta'
-        data['es']=tetens_equation(data['temp']) if 'es' not in data else data['es']
-        data['es_uc']=saturation_vapor_pressure_uncertainty(data['temp'], data['temp_uc']) if 'es' not in data else data['es']
-        data['e']=water_vapor_pressure_from_RH(data['rh'], data['es']) if 'e' not in data else data['e']
-        data['e_uc']=water_vapor_pressure_uncertainty(data['rh'], data['es'], data['rh_uc'], data['es_uc']) if 'e_uc' not in data and propagate_uncertainty else None
-        data['virtual_temp']=virtual_temperature(data['temp'], data['e'], data['press']) if 'virtual_temp' not in data else data['virtual_temp']
-        data['virtual_temp_uc']=virtual_temperature_uncertainty(data['temp'], data['e'], data['press'], data['temp_uc'], data['e_uc'], data['press_uc']) if 'virtual_temp_uc' not in data and propagate_uncertainty else None
-        data[temp_clmn]=potential_temperature(data['virtual_temp'], data['press']) if 'theta' not in data else data['theta']
-        data[temp_clmn+'_uc']=potential_temperature_uncertainty(data['virtual_temp'], data['press'], data['virtual_temp_uc'], data['press_uc']) if temp_clmn+'_uc' not in data and propagate_uncertainty else None
+        temp_col = _ensure_moisture_and_virtual_theta(
+            out, propagate_uncertainty=propagate_uncertainty, theta_col="virtual_theta"
+        )
     else:
-        temp_clmn='theta'
-        data[temp_clmn]=potential_temperature(data['temp'], data['press']) if 'theta' not in data else data['theta']
-        data[temp_clmn+'_uc']=potential_temperature_uncertainty(data['temp'], data['press'], data['temp_uc'], data['press_uc']) if temp_clmn+'_uc' not in data and propagate_uncertainty else None
-    # compute gradient and apply criterion
-    data['theta_gradient'] = finite_difference_gradient(data[temp_clmn], data['alt'])
-    data['theta_gradient_uc'] = finite_difference_gradient_uncertainty(data[temp_clmn], data['alt'], data[temp_clmn+'_uc'], data['alt_uc']) if 'theta_gradient_uc' not in data and propagate_uncertainty else None
-    data['pblh_theta'] = 0
-    max_gradient_index = data[data.index > 1]['theta_gradient'].idxmax()
-    data.at[max_gradient_index, 'pblh_theta'] = 1 
-    return data
-
-def RH_gradient(data, propagate_uncertainty=False):
-    """
-    "Location of the minimum vertical gradient of relative humidity " 
-    Seidel et al. (2010)
-    Vertical gradient is computed using finite differences.
-    """
-    data['rh_gradient'] = finite_difference_gradient(data['rh'], data['alt'])
-    data['rh_gradient_uc'] = finite_difference_gradient_uncertainty(data['rh'], data['alt'], data['rh_uc'], data['alt_uc']) if 'rh_gradient_uc' not in data and propagate_uncertainty else None
-    # apply criterion
-    data['pblh_rh'] = 0
-    min_gradient_index = data['rh_gradient'].idxmin()
-    data.at[min_gradient_index, 'pblh_rh'] = 1 
-    return data
-
-def specific_humidity_gradient(data, propagate_uncertainty=False):
-    """
-    "Location of the maximum vertical gradient of specific humidity." 
-    Seidel et al. (2010)
-    Vertical gradient is computed using finite differences.
-    """
-    # computes missing variables if not present
-    data['es']=tetens_equation(data['temp']) if 'es' not in data else data['es']
-    data['es_uc']=saturation_vapor_pressure_uncertainty(data['temp'], data['temp_uc']) if 'es' not in data and propagate_uncertainty else None
-    data['ws']=water_vapor_saturation_mass(data['es'], data['press']) if 'ws' not in data else data['ws']
-    # missing uncertainty calculation for ws can be added if needed
-    data['w']=mixing_ratio_from_RH(data['rh'], data['ws']) if 'w' not in data else data['w']
-    # missing uncertainty calculation for w can be added if needed
-    data['q']=specific_humidity_from_mixing_ratio(data['w']) if 'q' not in data else data['q']
-    # missing uncertainty calculation for q can be added if needed
-    # compute gradient and apply criterion
-    data['q_gradient'] = finite_difference_gradient(data['q'], data['alt'])
-    # apply criterion
-    data['pblh_q'] = 0
-    min_gradient_index = data[data.index > 1]['q_gradient'].idxmin()
-    data.at[min_gradient_index, 'pblh_q'] = 1 
-    return data
-
-def bulk_richardson_number_method(data, propagate_uncertainty=False):
-    """
-    Bulk Richardson number using:
-    - virtual potential temperature (θv)
-    - wzon, wmeri (not wspeed + wdir)
-    """
-    # --- Compute missing variables ---
-    # saturation vapor pressure
-    if 'es' not in data:
-        data['es'] = tetens_equation(data['temp'])
-        if propagate_uncertainty:
-            data['es_uc'] = saturation_vapor_pressure_uncertainty(
-                data['temp'], data['temp_uc']
+        temp_col = "theta"
+        _ensure_column(out, temp_col, potential_temperature(out["temp"], out["press"]))
+        if propagate_uncertainty and "theta_uc" not in out.columns:
+            out["theta_uc"] = potential_temperature_uncertainty(
+                out["temp"], out["press"], out["temp_uc"], out["press_uc"]
             )
 
-    # water vapor pressure
-    if 'e' not in data:
-        data['e'] = water_vapor_pressure_from_RH(data['rh'], data['es'])
+    out["theta_gradient"] = finite_difference_gradient(out[temp_col], out["alt"])
+    if propagate_uncertainty and "theta_gradient_uc" not in out.columns:
+        out["theta_gradient_uc"] = finite_difference_gradient_uncertainty(
+            out[temp_col], out["alt"], out[f"{temp_col}_uc"], out["alt_uc"]
+        )
 
-    # --- Virtual potential temperature (θv) ---
-    # GRUAN-style: virtual_temp → potential_temperature
-    # Your style: directly virtual_potential_temperature
-    data['virtual_theta'] = virtual_potential_temperature(
-        data['temp'], data['press'], data['wvmr_mass'] * 1e-6
+    out["pblh_theta"] = 0
+    candidates = out.loc[out.index > 1, "theta_gradient"].dropna()
+    if not candidates.empty:
+        out.at[candidates.idxmax(), "pblh_theta"] = 1
+    return out
+
+
+def RH_gradient(
+    data: pd.DataFrame,
+    propagate_uncertainty: bool = False,
+    inplace: bool = False,
+) -> pd.DataFrame:
+    """Estimate PBLH from the minimum vertical gradient of relative humidity."""
+    out = data if inplace else data.copy()
+    out["rh_gradient"] = finite_difference_gradient(out["rh"], out["alt"])
+    if propagate_uncertainty and "rh_gradient_uc" not in out.columns:
+        out["rh_gradient_uc"] = finite_difference_gradient_uncertainty(
+            out["rh"], out["alt"], out["rh_uc"], out["alt_uc"]
+        )
+
+    out["pblh_rh"] = 0
+    candidates = out["rh_gradient"].dropna()
+    if not candidates.empty:
+        out.at[candidates.idxmin(), "pblh_rh"] = 1
+    return out
+
+
+def specific_humidity_gradient(
+    data: pd.DataFrame,
+    propagate_uncertainty: bool = False,
+    inplace: bool = False,
+) -> pd.DataFrame:
+    """Estimate PBLH from the minimum vertical gradient of specific humidity."""
+    out = data if inplace else data.copy()
+    _ensure_column(out, "es", tetens_equation(out["temp"]))
+    if propagate_uncertainty and "es_uc" not in out.columns:
+        out["es_uc"] = saturation_vapor_pressure_uncertainty(out["temp"], out["temp_uc"])
+
+    _ensure_column(out, "ws", water_vapor_saturation_mass(out["es"], out["press"]))
+    _ensure_column(out, "w", mixing_ratio_from_RH(out["rh"], out["ws"]))
+    _ensure_column(out, "q", specific_humidity_from_mixing_ratio(out["w"]))
+
+    out["q_gradient"] = finite_difference_gradient(out["q"], out["alt"])
+    out["pblh_q"] = 0
+    candidates = out.loc[out.index > 1, "q_gradient"].dropna()
+    if not candidates.empty:
+        out.at[candidates.idxmin(), "pblh_q"] = 1
+    return out
+
+
+def bulk_richardson_number_method(
+    data: pd.DataFrame,
+    propagate_uncertainty: bool = False,
+    wvmr_scale: float = 1e-6,
+    ri_critical: float = 0.25,
+    inplace: bool = False,
+) -> pd.DataFrame:
+    """Estimate PBLH using the bulk Richardson number criterion."""
+    out = data if inplace else data.copy()
+    _ensure_column(out, "es", tetens_equation(out["temp"]))
+    if propagate_uncertainty and "es_uc" not in out.columns:
+        out["es_uc"] = saturation_vapor_pressure_uncertainty(out["temp"], out["temp_uc"])
+
+    _ensure_column(out, "e", water_vapor_pressure_from_RH(out["rh"], out["es"]))
+
+    out["virtual_theta"] = virtual_potential_temperature(
+        out["temp"], out["press"], out["wvmr_mass"] * wvmr_scale
     )
+    out["uspeed"] = out["wzon"]
+    out["vspeed"] = out["wmeri"]
 
-    # --- Use wzon and wmeri directly ---
-    data['uspeed'] = data['wzon']
-    data['vspeed'] = data['wmeri']
-
-    # --- Compute bulk Richardson number ---
-    thv_surf = data['virtual_theta'].iloc[0]
-
-    data['Ri_b'] = bulk_richardson_number(
+    thv_surf = out["virtual_theta"].iloc[0]
+    out["Ri_b"] = bulk_richardson_number(
         thv_surf,
-        data['virtual_theta'],
-        data['alt'],
-        data['uspeed'],
-        data['vspeed']
+        out["virtual_theta"],
+        out["alt"],
+        out["uspeed"],
+        out["vspeed"],
     )
 
-    # --- Apply criterion ---
-    data['pblh_Ri'] = 0
-    idx = data[data['Ri_b'] > 0.25].index
-
+    out["pblh_Ri"] = 0
+    idx = out.index[out["Ri_b"] > ri_critical]
     if len(idx) > 0:
-        data.at[idx[0], 'pblh_Ri'] = 1
+        out.at[idx[0], "pblh_Ri"] = 1
+    return out
 
-    return data
 
-def apply_pblh_methods(data, methods = ['pblh_pm', 'pblh_theta', 'pblh_rh', 'pblh_Ri'], values=False):
-    if 'pblh_pm' in methods:
-        data = parcel_method(data) # calculate PBLH using parcel method
-    if 'pblh_theta' in  methods:
-        data = potential_temperature_gradient(data, virtual=True) # calculate potential temperature gradient
-    if 'pblh_rh' in methods:
-        data = RH_gradient(data) # calculate RH gradient
-    if 'pblh_q' in methods:
-        data = specific_humidity_gradient(data) # calculate specific humidity gradient
-    if 'pblh_Ri' in methods:
-        data = bulk_richardson_number_method(data) # calculate gradient Richardson number
+def apply_pblh_methods(
+    data: pd.DataFrame,
+    methods: list[str] | None = None,
+    values: bool = False,
+    propagate_uncertainty: bool = False,
+    inplace: bool = False,
+) -> pd.DataFrame | tuple[float | None, ...]:
+    """Apply selected PBLH estimation methods and optionally return heights."""
+    if methods is None:
+        methods = ["pblh_pm", "pblh_theta", "pblh_rh", "pblh_Ri"]
+
+    out = data if inplace else data.copy()
+    if "pblh_pm" in methods:
+        out = parcel_method(out, propagate_uncertainty=propagate_uncertainty, inplace=True)
+    if "pblh_theta" in methods:
+        out = potential_temperature_gradient(
+            out, virtual=True, propagate_uncertainty=propagate_uncertainty, inplace=True
+        )
+    if "pblh_rh" in methods:
+        out = RH_gradient(out, propagate_uncertainty=propagate_uncertainty, inplace=True)
+    if "pblh_q" in methods:
+        out = specific_humidity_gradient(
+            out, propagate_uncertainty=propagate_uncertainty, inplace=True
+        )
+    if "pblh_Ri" in methods:
+        out = bulk_richardson_number_method(
+            out, propagate_uncertainty=propagate_uncertainty, inplace=True
+        )
+
     if values:
-        return tuple(data['alt'][data[method] == 1].iloc[0] if method in data.columns and (data[method] == 1).any() else None for method in methods)
-    else:
-        return data
+        heights = []
+        for method in methods:
+            if method in out.columns and (out[method] == 1).any():
+                heights.append(out.loc[out[method] == 1, "alt"].iloc[0])
+            else:
+                heights.append(None)
+        return tuple(heights)
+    return out
