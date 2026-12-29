@@ -289,6 +289,6 @@ if __name__ == "__main__":
     """
 
     full_run="""
-    $env:PYTHONPATH = "apps\pblh_unc_v1"
-    python apps\pblh_unc_v1\2.1_preprocessing.py
+$env:PYTHONPATH = "apps\pblh_unc_v1"
+python apps\pblh_unc_v1\2.1_preprocessing.py
     """

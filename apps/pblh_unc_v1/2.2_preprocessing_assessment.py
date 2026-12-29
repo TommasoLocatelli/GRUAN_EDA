@@ -251,6 +251,11 @@ def main(argv: list[str] | None = None) -> int:
 if __name__ == "__main__":
     raise SystemExit(main())
 
-"""
+    three_test="""
 python -c "import sys; from pathlib import Path; import importlib.util; pblh = Path('apps/pblh_unc_v1').resolve(); sys.path.insert(0, str(pblh)); spec = importlib.util.spec_from_file_location('pre_assess', pblh / '2.2_preprocessing_assessment.py'); mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod); pre_dir = pblh / 'cache/preprocessed_three_test'; paths = {s: pre_dir / p.name for s, p in mod.PREPROC_PATHS.items()}; sites = mod.load_preprocessed_sites(paths); mod.print_gdp_columns(sites); tbl = mod.check_all_variables_minmax(sites, exclude_cols={'time'}); layout = mod.RunLayout(run_id='three_test'); layout.assessments_dir.mkdir(parents=True, exist_ok=True); tbl.to_csv(layout.assessments_dir / '2.2_variable_summary.csv'); sums = {s: mod.analyze_site(ds, s) for s, ds in sites.items()}; mod.print_launch_summary(sums, site_order=mod.SITE_ORDER); mod.plot_launch_distributions(sums, site_order=mod.SITE_ORDER, save_path=layout.report_dir('2.2_preprocessing_assessment') / 'launch_distributions.png', show=False)"
+    """
+
+    full_run="""
+$env:PYTHONPATH = "apps\pblh_unc_v1"
+python apps\pblh_unc_v1\2.2_preprocessing_assessment.py --run-id full --no-plots
 """
