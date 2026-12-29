@@ -234,6 +234,11 @@ def main(argv: list[str] | None = None) -> int:
 if __name__ == "__main__":
     raise SystemExit(main())
 
-"""
-python -c "import sys; from pathlib import Path; import importlib.util; pblh = Path('apps/pblh_unc_v1').resolve(); sys.path.insert(0, str(pblh)); spec = importlib.util.spec_from_file_location('assess', pblh / '1.3_dataset_assessment.py'); mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod); test_dir = pblh / 'cache/raw_pickles_three_test'; paths = {s: test_dir / p.name for s, p in mod.RAW_PKL_PATHS.items()}; sites = mod.load_sites(paths); tbl = mod.summarize_dataset(sites, cols=mod.SELECTED_COLS); print(tbl.to_string()); flagged = mod.find_flagged_pids(sites, cols=mod.SELECTED_COLS, max_na_threshold=10, alt_uc_threshold=500.0); out = mod.save_flagged_pids(flagged, pblh / 'runs/three_test/assessments/1.3_flagged_pids.txt'); print('Flagged:', len(flagged), '->', out)"
-"""
+    three_test="""
+    python -c "import sys; from pathlib import Path; import importlib.util; pblh = Path('apps/pblh_unc_v1').resolve(); sys.path.insert(0, str(pblh)); spec = importlib.util.spec_from_file_location('assess', pblh / '1.3_dataset_assessment.py'); mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod); test_dir = pblh / 'cache/raw_pickles_three_test'; paths = {s: test_dir / p.name for s, p in mod.RAW_PKL_PATHS.items()}; sites = mod.load_sites(paths); tbl = mod.summarize_dataset(sites, cols=mod.SELECTED_COLS); print(tbl.to_string()); flagged = mod.find_flagged_pids(sites, cols=mod.SELECTED_COLS, max_na_threshold=10, alt_uc_threshold=500.0); out = mod.save_flagged_pids(flagged, pblh / 'runs/three_test/assessments/1.3_flagged_pids.txt'); print('Flagged:', len(flagged), '->', out)"
+    """
+
+    full_run="""
+    $env:PYTHONPATH = "apps\pblh_unc_v1"
+    python apps\pblh_unc_v1\1.3_dataset_assessment.py --run-id full
+    """

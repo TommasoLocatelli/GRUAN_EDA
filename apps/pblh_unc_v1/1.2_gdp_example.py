@@ -208,6 +208,10 @@ def main(argv: list[str] | None = None) -> int:
 if __name__ == "__main__":
     raise SystemExit(main())
 
-"""
-python -c "import sys; from pathlib import Path; import importlib.util; sys.path.insert(0, str(Path('apps/pblh_unc_v1').resolve())); spec = importlib.util.spec_from_file_location('gdp_ex', 'apps/pblh_unc_v1/1.2_gdp_example.py'); mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod); mod.run_examples(Path('apps/pblh_unc_v1/cache/raw_pickles_three_test/gdp_2024_LIN-RS-01.pkl'), max_profiles=3)"
-"""
+    three_test="""
+    python -c "import sys; from pathlib import Path; import importlib.util; sys.path.insert(0, str(Path('apps/pblh_unc_v1').resolve())); spec = importlib.util.spec_from_file_location('gdp_ex', 'apps/pblh_unc_v1/1.2_gdp_example.py'); mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod); mod.run_examples(Path('apps/pblh_unc_v1/cache/raw_pickles_three_test/gdp_2024_LIN-RS-01.pkl'), max_profiles=3)"
+    """
+
+    full_run="""
+    python -c "import sys; from pathlib import Path; import importlib.util; pblh = Path('apps/pblh_unc_v1').resolve(); sys.path.insert(0, str(pblh)); spec = importlib.util.spec_from_file_location('gdp_ex', pblh / '1.2_gdp_example.py'); mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod); mod.run_examples(pblh / 'cache/raw_pickles/gdp_2024_LIN-RS-01.pkl', max_profiles=3)"
+    """

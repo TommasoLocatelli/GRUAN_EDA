@@ -156,6 +156,13 @@ def main(argv: list[str] | None = None) -> int:
 if __name__ == "__main__":
     raise SystemExit(main())
 
-"""
+    three_test = """
 python apps\pblh_unc_v1\1.1_built_dataset.py --run-id three_test --max-profiles 3 --output-dir apps\pblh_unc_v1\cache\raw_pickles_three_test
-"""
+    """
+
+    whole_dataset="""
+$env:PYTHONPATH = "apps\pblh_unc_v1"
+python apps\pblh_unc_v1\1.1_built_dataset.py --run-id full --sites HKO
+python apps\pblh_unc_v1\1.1_built_dataset.py --run-id full --sites LAU
+python apps\pblh_unc_v1\1.1_built_dataset.py --run-id full --sites LIN
+    """

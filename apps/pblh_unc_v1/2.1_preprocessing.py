@@ -284,6 +284,11 @@ def main(argv: list[str] | None = None) -> int:
 if __name__ == "__main__":
     raise SystemExit(main())
 
-"""
-python -c "import sys; from pathlib import Path; import importlib.util; pblh = Path('apps/pblh_unc_v1').resolve(); sys.path.insert(0, str(pblh)); spec = importlib.util.spec_from_file_location('preproc', pblh / '2.1_preprocessing.py'); mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod); raw_dir = pblh / 'cache/raw_pickles_three_test'; out_dir = pblh / 'cache/preprocessed_three_test'; flagged_path = pblh / 'runs/three_test/assessments/1.3_flagged_pids.txt'; flagged = mod.load_flagged_pids(flagged_path) if flagged_path.exists() else set(); paths = {s: raw_dir / p.name for s, p in mod.RAW_PKL_PATHS.items()}; sites = mod.load_filtered_sites(paths, excluded_pids=flagged); [mod.preprocess_site(ds) for ds in sites.values()]; saved = mod.save_preprocessed_pickles(sites, output_dir=out_dir); print(saved)"
-"""
+    three_test="""
+    python -c "import sys; from pathlib import Path; import importlib.util; pblh = Path('apps/pblh_unc_v1').resolve(); sys.path.insert(0, str(pblh)); spec = importlib.util.spec_from_file_location('preproc', pblh / '2.1_preprocessing.py'); mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod); raw_dir = pblh / 'cache/raw_pickles_three_test'; out_dir = pblh / 'cache/preprocessed_three_test'; flagged_path = pblh / 'runs/three_test/assessments/1.3_flagged_pids.txt'; flagged = mod.load_flagged_pids(flagged_path) if flagged_path.exists() else set(); paths = {s: raw_dir / p.name for s, p in mod.RAW_PKL_PATHS.items()}; sites = mod.load_filtered_sites(paths, excluded_pids=flagged); [mod.preprocess_site(ds) for ds in sites.values()]; saved = mod.save_preprocessed_pickles(sites, output_dir=out_dir); print(saved)"
+    """
+
+    full_run="""
+    $env:PYTHONPATH = "apps\pblh_unc_v1"
+    python apps\pblh_unc_v1\2.1_preprocessing.py
+    """
